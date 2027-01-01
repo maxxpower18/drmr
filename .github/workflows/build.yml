@@ -1,0 +1,155 @@
+name: Build DRMR for iPad
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+
+jobs:
+  engine-tests:
+    name: Drummer engine tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          cmake -B build -DDRMR_PLUGIN=OFF -DDRMR_TESTS=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel
+          ctest --test-dir build --output-on-failure
+
+  processor-tests:
+    name: JUCE processor regression tests
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      # Regression tests first, then the same tree renders the screen to PNGs (incl. the duo
+      # layer views). The tool never writes presets or favorites, so the runner stays clean.
+      - run: |
+          cmake -B desktop -DDRMR_SCREENS=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build desktop --parallel 3 --target ProcessorRegression
+          desktop/ProcessorRegression_artefacts/Release/ProcessorRegression
+          cmake --build desktop --parallel 3 --target Screens
+          desktop/Screens_artefacts/Release/Screens shots
+      - uses: actions/upload-artifact@v4
+        with: { name: drmr-ui, path: shots, if-no-files-found: error }
+
+  ipad:
+    name: iPad app and AUv3 (.ipa)
+    # macos-15-intel verified still offered in 2026 (macos-15 images are supported until fall 2027);
+    # it cross-compiles for the iPad and has a quieter queue than the Apple-silicon machines.
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Use the newest Xcode on this machine
+        run: |
+          ls -d /Applications/Xcode*.app
+          X=$(ls -d /Applications/Xcode_[0-9]*.app | grep -vi beta | sort -V | tail -1)
+          sudo xcode-select -s "$X"; mkdir -p dist; (xcodebuild -version; echo "iOS SDK $(xcrun --sdk iphoneos --show-sdk-version)"; echo "commit $GITHUB_SHA") | tee dist/build.txt
+      - name: Configure
+        run: |
+          cmake -B build -G Xcode -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_REQUIRED=NO -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGN_IDENTITY=""
+      - name: Build
+        run: |
+          set -o pipefail
+          cmake --build build --config Release --target DRMR_Standalone -- -sdk iphoneos CODE_SIGNING_ALLOWED=NO -quiet 2>&1 | grep -vE "^(note|warning: Run script)" | tail -80
+      - name: Package .ipa
+        run: |
+          set -euo pipefail
+          APP=$(find build -type d -name DRMR.app | head -1)
+          if ! ls "$APP"/PlugIns/*.appex >/dev/null 2>&1; then
+            mkdir -p "$APP/PlugIns"; cp -R "$(find build -type d -name '*.appex' | head -1)" "$APP/PlugIns/"
+          fi
+          for x in "$APP"/PlugIns/*.appex; do
+            codesign --force --sign - --timestamp=none "$x"
+            plutil -p "$x/Info.plist"
+          done
+          codesign --force --sign - --timestamp=none "$APP"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          mkdir -p dist/Payload; cp -R "$APP" dist/Payload/
+          cd dist; zip -qry -n .plist DRMR.ipa Payload; ls -lh DRMR.ipa
+      - uses: actions/upload-artifact@v4
+        with: { name: DRMR-iPad, path: "dist/DRMR.ipa\ndist/build.txt", if-no-files-found: error }
+
+  simulator:
+    name: Load the AUv3 in an iPad simulator
+    needs: ipad
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build for the simulator
+        run: |
+          set -o pipefail
+          X=$(ls -d /Applications/Xcode_[0-9]*.app | grep -vi beta | sort -V | tail -1); sudo xcode-select -s "$X"
+          cmake -B build -G Xcode -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 -DCMAKE_OSX_ARCHITECTURES=$(uname -m) -DCMAKE_OSX_SYSROOT=iphonesimulator \
+            -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGN_IDENTITY="-" -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGN_STYLE=Manual
+          cmake --build build --config Release --target DRMR_Standalone -- -sdk iphonesimulator -quiet 2>&1 | tail -60
+      - name: Run it in a host
+        run: |
+          set -euo pipefail
+          APP=$(find build -type d -name DRMR.app | head -1); ls "$APP/PlugIns"
+          mkdir -p SimHost.app; cp tools/SimHost/Info.plist SimHost.app/
+          xcrun -sdk iphonesimulator clang++ -std=c++17 -fobjc-arc -arch $(uname -m) -mios-simulator-version-min=16.0 tools/SimHost/main.mm -o SimHost.app/SimHost \
+            -framework UIKit -framework AVFoundation -framework AudioToolbox -framework CoreAudioKit -framework Foundation
+          codesign --force --sign - SimHost.app
+          mkdir -p shots; xcrun simctl list runtimes | tee shots/runtimes.txt; DEV=$(xcrun simctl list devices available | grep -E "iPad (Pro|Air)" | tail -1 | grep -oE "[0-9A-F-]{36}")
+          xcrun simctl boot "$DEV"; xcrun simctl bootstatus "$DEV" -b >/dev/null
+          xcrun simctl install "$DEV" "$APP"; xcrun simctl install "$DEV" SimHost.app
+          mkdir -p shots
+          # A newly booted simulator can time out on its first app launch.
+          # Require a live standalone process when its screenshot is taken.
+          standalone_ok=false
+          for attempt in 1 2; do
+            xcrun simctl launch "$DEV" com.maxxpower18.drmr
+            sleep 30
+            xcrun simctl io "$DEV" screenshot shots/app.png
+            if xcrun simctl terminate "$DEV" com.maxxpower18.drmr; then
+              standalone_ok=true
+              break
+            fi
+            cp shots/app.png "shots/cold-launch-$attempt.png"
+          done
+          (xcrun simctl launch --console-pty "$DEV" com.maxxpower18.simhost > shots/host.log 2>&1 &) ; sleep 75
+          xcrun simctl io "$DEV" screenshot shots/auv3.png; xcrun simctl io "$DEV" screenshot shots/home.png || true
+          grep SIMHOST shots/host.log || cat shots/host.log
+          cp ~/Library/Logs/DiagnosticReports/*DRMR* shots/ 2>/dev/null || true
+          # the plugin must be able to keep presets inside its sandbox
+          find ~/Library/Developer/CoreSimulator/Devices/$DEV/data/Containers/Data -type d -path "*DRMR/*" | sed 's/.*Containers/Containers/' | tee shots/preset-folders.txt
+          grep -q "PluginKitPlugin.*Kit Maps" shots/preset-folders.txt
+          grep -q "SIMHOST PASS" shots/host.log
+          test "$standalone_ok" = true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: simulator-check, path: shots }
+      - name: Keep the result on the "simulator-check" branch
+        if: always() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        run: |
+          cd shots; git init -q -b simulator-check; git add -A
+          git -c user.name="github-actions" -c user.email="github-actions@users.noreply.github.com" commit -qm "Simulator check of $GITHUB_SHA"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY" simulator-check
+
+  publish:
+    name: Put the latest build on the "builds" branch
+    # the published .ipa must be the one that loaded in the simulator, not just the one that compiled
+    needs: [engine-tests, processor-tests, ipad, simulator]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: got }
+      - run: |
+          mkdir out; cp got/DRMR-iPad/DRMR.ipa got/DRMR-iPad/build.txt out/
+          cd out; git init -q -b builds; git add -A
+          git -c user.name="github-actions" -c user.email="github-actions@users.noreply.github.com" commit -qm "Build of $GITHUB_SHA"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY" builds

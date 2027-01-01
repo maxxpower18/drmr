@@ -1,0 +1,8 @@
+build/
+build-*/
+dist/
+out/
+*.ipa
+.DS_Store
+test.mid
+*.mid

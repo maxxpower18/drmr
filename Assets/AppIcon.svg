@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>DRMR</title>
+  <path fill="#111718" d="M0 0h1024v1024H0z"/>
+  <g fill="#f5f1e7">
+    <path d="M196 287a37 37 0 0 1 35-65l208 122a26 26 0 0 1-24 46z"/>
+    <path d="M588 346 769 174a37 37 0 0 1 50 55L623 385a26 26 0 0 1-35-39z"/>
+  </g>
+  <g fill="#51ccc1">
+    <rect x="170" y="442" width="684" height="70" rx="26"/>
+    <path d="M204 552h96l99 160H204zM366 552h292l-99 160h-94zM724 552h96v160H625z"/>
+    <rect x="170" y="752" width="684" height="70" rx="26"/>
+  </g>
+</svg>
