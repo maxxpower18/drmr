@@ -96,11 +96,36 @@ int main()
         button ("Suggest"); CHECK (p.song().sections.size() == 9);        // nine: the project loaded above has no slot called Intro
         button ("Clear"); CHECK (p.song().sections.empty() && p.song().bars() == 0); button ("Undo"); CHECK (p.song().sections.size() == 9);
         const auto first = p.song().sections[0].slot, second = p.song().sections[1].slot;
-        touch (*song, 0.09f, 0.18f); button ("Later"); CHECK (p.song().sections[0].slot == second && p.song().sections[1].slot == first); button ("Earlier"); CHECK (p.song().sections[0].slot == first);
-        {   // pick up the first part and drop it further along
-            const juce::Point<float> from ((float) song->getWidth() * 0.09f, (float) song->getHeight() * 0.18f), to ((float) song->getWidth() * 0.45f, from.y); auto src = juce::Desktop::getInstance().getMainMouseSource(); const auto now = juce::Time::getCurrentTime();
-            auto ev = [&] (juce::Point<float> q, bool dragged) { return juce::MouseEvent (src, q, juce::ModifierKeys::leftButtonModifier, 1, 0, 0, 0, 0, song, song, now, from, now, 1, dragged); };
-            song->mouseDown (ev (from, false)); song->mouseDrag (ev (to, true)); spin (30); song->mouseUp (ev (to, true)); CHECK (p.song().sections[0].slot == second && p.song().sections.size() == 9); button ("Undo"); CHECK (p.song().sections[0].slot == first);
+        auto* timeline = named ("Song timeline");
+        CHECK (timeline != nullptr);
+        if (timeline != nullptr)
+        {
+            button ("Fit");
+            const float left = 17.0f, width = (float) timeline->getWidth() - 2 * left;
+            auto position = [&] (int section)
+            {
+                return left + width * (float) (p.song().startBeat (section) / p.song().beatLength());
+            };
+            const float middle = (float) timeline->getHeight() * 0.5f - 5;
+            const juce::Point<float> from ((left + position (1)) * 0.5f, middle);
+            const juce::Point<float> to (position (2), middle);
+            touch (*timeline, from.x / timeline->getWidth(), from.y / timeline->getHeight());
+            button ("Later"); CHECK (p.song().sections[0].slot == second && p.song().sections[1].slot == first);
+            button ("Earlier"); CHECK (p.song().sections[0].slot == first);
+            auto src = juce::Desktop::getInstance().getMainMouseSource();
+            const auto now = juce::Time::getCurrentTime();
+            auto ev = [&] (juce::Point<float> q, bool dragged)
+            {
+                return juce::MouseEvent (src, q, juce::ModifierKeys::leftButtonModifier, 1, 0, 0, 0, 0,
+                                         timeline, timeline, now, from, now, 1, dragged);
+            };
+            timeline->mouseDown (ev (from, false));
+            timeline->mouseDrag (ev (to, true));
+            spin (30);
+            timeline->mouseUp (ev (to, true));
+            CHECK (p.song().sections[0].slot == second && p.song().sections.size() == 9);
+            button ("Undo");
+            CHECK (p.song().sections[0].slot == first);
         }
         button ("Play with my project"); CHECK (p.player.songOn); spin (200);
         const auto whole = p.writeSong(); CHECK (whole.getSize() > 5000 && whole.getFileName().contains (juce::String (p.song().bars()) + " bars"));

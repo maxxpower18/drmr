@@ -5,6 +5,7 @@
 #include "NativeMeter.h"
 #include "LaneEdits.h"
 #include "Rng.h"
+#include "TransitionFill.h"
 
 #include <algorithm>
 #include <cmath>
@@ -1750,9 +1751,13 @@ Performance perform (const Slot& in, int bars, double bpm)
 Lead resolveLead (const Song& song, int i, const std::array<Slot, kNumSlots>& slots)
 {
     const auto& now = song.sections[(size_t) i];
-    if (now.lead != Lead::Auto) return now.lead;
-    const Slot& a = slots[(size_t) now.slot];
+    if (now.region != Region::Groove) return Lead::Straight;
+    // The pickup owns the hand-over, including any preceding rest.
     const bool last = i + 1 >= (int) song.sections.size();
+    if (! last && song.sections[(size_t) (i + 1)].region != Region::Groove) return Lead::Straight;
+    if (now.lead != Lead::Auto) return now.lead;
+    if (now.tailUnits > 0) return Lead::Straight;
+    const Slot& a = slots[(size_t) now.slot];
     if (last) return song.ending == Ending::Big ? Lead::Build : (song.ending == Ending::Hit && a.fillEvery > 0 ? Lead::Fill : Lead::Straight);
     if (a.fillEvery == 0) return Lead::Straight;                // you switched this slot's fills off
     const float lift = energy (slots[(size_t) song.sections[(size_t) (i + 1)].slot]) - energy (a);
@@ -1763,12 +1768,35 @@ Performance performSong (const Song& song, const std::array<Slot, kNumSlots>& sl
 {
     Performance out;
     std::array<int, kNumSlots> heard {};
-    double at = 0;
+    int elapsed = 0;
     Lead before = Lead::Build;
     Slot prev; bool havePrev = false;       // the previous section's effective feel, for the ramp
     for (int i = 0; i < (int) song.sections.size(); ++i)
     {
         const auto& sec = song.sections[(size_t) i];
+        const double at = elapsed / 6.0;
+        elapsed += sec.units();
+        const double end = elapsed / 6.0;
+        if (marks != nullptr) marks->push_back ({ at, sec.slot, sec.region != Region::Groove });
+        if (sec.region != Region::Groove)
+        {
+            if (sec.region == Region::FillOnly)
+            {
+                const auto fill = transitionFill (sec, bpm);
+                const double start = (elapsed - pickupUnits (sec)) / 6.0;
+                for (auto n : fill.notes)
+                {
+                    n.beat += start;
+                    out.notes.push_back (n);
+                }
+            }
+            continue;
+        }
+        const int bars = (sec.units() + 23) / 24;
+        const bool transitionAhead = i + 1 < (int) song.sections.size()
+                                     && song.sections[(size_t) (i + 1)].region != Region::Groove;
+        const Section* incoming = i > 0 ? &song.sections[(size_t) (i - 1)] : nullptr;
+        const bool afterTransition = incoming && incoming->region != Region::Groove;
         Slot s = slots[(size_t) sec.slot];          // one local copy carries this section's overrides
         // energy / density: percentage-point shifts against the slot's own feel
         if (sec.energy != 0)
@@ -1787,13 +1815,14 @@ Performance performSong (const Song& song, const std::array<Slot, kNumSlots>& sl
         spot.occasion = heard[(size_t) sec.slot]++;
         spot.lead = resolveLead (song, i, slots);
         spot.crashIn = before != Lead::PullBack || s.intensity > 0.58f;     // a quiet verse doesn't start with a crash
-        spot.nextLoud = last ? 0.85f : slots[(size_t) song.sections[(size_t) (i + 1)].slot].intensity;
+        if (afterTransition) spot.crashIn = false;   // a single landing is placed after lane processing below
+        spot.nextLoud = last || transitionAhead ? 0.85f : slots[(size_t) song.sections[(size_t) (i + 1)].slot].intensity;
         spot.finale = last && song.ending == Ending::Big;
         // percussion entry: 0 silences the layer for the whole section, 1.. joins on that bar
         // (sec.entry is one-based and inclusive of the last bar; Spot.entry is a zero-based bar index)
-        if (sec.entry == 0 || sec.entry > sec.bars) s.layer.enabled = false;
+        if (sec.entry == 0 || sec.entry > bars) s.layer.enabled = false;
         else if (sec.entry > 0) spot.entry = sec.entry - 1;
-        spot.transition = sec.transition;
+        spot.transition = transitionAhead ? 0 : sec.transition;
         // the feel ramps from the previous section's to this one's over the first bars
         spot.rampBars = sec.ramp == 1 || sec.ramp == 2 || sec.ramp == 4 || sec.ramp == 8 ? sec.ramp : 0;
         if (! havePrev) spot.rampBars = 0;
@@ -1803,15 +1832,34 @@ Performance performSong (const Song& song, const std::array<Slot, kNumSlots>& sl
             spot.rampFrom = std::clamp (1.0f + (there - here) * 0.9f, 0.72f, 1.28f);
             spot.rampThin = clamp01 (prev.complexity - s.complexity) * 0.7f;
         }
-        const auto part = performPart (s, sec.bars, bpm, spot);
-        if (marks != nullptr) marks->push_back ({ at, sec.slot });
-        for (auto n : part.notes) { n.beat += at; out.notes.push_back (n); }
-        at += part.lengthBeats;
+        const auto part = performPart (s, bars, bpm, spot);
+        if (afterTransition && incoming->region == Region::FillOnly && incoming->landingCrash
+            && ! (s.mutes & (1 << PieceCymbals)) && ! layerSolo (s))
+            out.notes.push_back ({ at, 0, Crash1, (uint8_t) lerp (76, 122, s.intensity) });
+        const double msToBeats = bpm / 60000.0;
+        for (auto n : part.notes)
+        {
+            if (n.beat < 0 || n.beat >= sec.beatLength()) continue;
+            if (afterTransition && n.beat < 0.05 && n.voice >= Crash1 && n.voice <= Splash) continue;
+            n.beat += at;
+            // Lane offsets and flams can straddle a cut even when the grid
+            // is inside it. Keep downbeats, discard orphaned grace notes.
+            const double played = n.beat + n.ms * msToBeats;
+            if ((afterTransition || sec.tailUnits > 0) && played < at)
+            {
+                if (n.ms < -15 && n.vel < 70) continue;
+                n.ms = 0;
+            }
+            if ((transitionAhead || sec.tailUnits > 0) && played >= end) continue;
+            if (n.beat >= end) continue;
+            out.notes.push_back (n);
+        }
         before = spot.lead;
         prev = s; havePrev = true;
     }
     if (! song.sections.empty() && song.ending != Ending::None)
     {
+        const double at = elapsed / 6.0;
         const Slot& s = slots[(size_t) song.sections.back().slot];
         const int v = (int) lerp (70.0f, 122.0f, clamp01 (s.intensity * 1.25f));
         auto hit = [&] (int voice, int vel, float ms)
@@ -1823,9 +1871,8 @@ Performance performSong (const Song& song, const std::array<Slot, kNumSlots>& sl
         hit (Kick, v - 2, 0.0f); hit (Crash1, v, 1.5f);
         if (song.ending == Ending::Big) hit (TomFloor, v - 8, 3.0f);
         if (marks != nullptr) marks->push_back ({ at, song.sections.back().slot });
-        at += 4.0;
     }
-    out.lengthBeats = at;
+    out.lengthBeats = song.beatLength();
     std::stable_sort (out.notes.begin(), out.notes.end(), [] (const Note& a, const Note& b) { return a.beat < b.beat; });
     return out;
 }

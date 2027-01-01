@@ -380,19 +380,44 @@ void Player::playSong (double t0, double t1, bool jumped, const Block& block, co
 
     const double at = t0 - origin;
     const double until = previewEnd.load();
-    const bool boundedPreview = preview && until >= 0;
-    if (boundedPreview)
-    {
-        if (t1 >= until) preview = false;
-        t1 = std::min (t1, until);
-    }
-    int playing = -1; double from = 0;
-    for (const auto& m : song.marks) if (at >= m.beat - 1.0e-6) { playing = m.slot; from = m.beat; }
-    if (at >= song.main.lengthBeats || at < 0) playing = -1;
+    const double limit = origin + (preview && until >= 0 ? std::min (until, song.main.lengthBeats) : song.main.lengthBeats);
+    if (t1 >= limit - 1.0e-9 && preview) preview = false;
+    t1 = std::min (t1, limit);
 
-    if (requestFill.exchange (false) && playing >= 0) fillUntil = crashAt = origin + std::floor (at / 4.0 + 1.0e-6) * 4.0 + 4.0;
+    int playing = -1;
+    double from = 0;
+    bool transition = false;
+    double fillLimit = limit;
+    for (const auto& m : song.marks)
+    {
+        if (at >= m.beat - 1.0e-9)
+        {
+            playing = m.slot;
+            from = m.beat;
+            transition = m.transition;
+        }
+        else if (m.transition)
+        {
+            fillLimit = std::min (fillLimit, origin + m.beat);
+            break;
+        }
+    }
+    if (t0 >= limit - 1.0e-9 || at < -1.0e-9) playing = -1;
+
+    // A requested fill may span several blocks. Cut it off before any written
+    // break, even when both boundaries fall inside the same block.
+    if (requestFill.exchange (false) && playing >= 0 && ! transition)
+        fillUntil = crashAt = origin + from + std::floor ((at - from) / 4.0 + 1.0e-9) * 4.0 + 4.0;
+    if (transition || playing < 0)
+        fillUntil = crashAt = -1.0e9;
+    else if (fillUntil >= fillLimit - 1.0e-9)
+    {
+        fillUntil = fillLimit;
+        crashAt = -1.0e9;
+    }
     double t = t0;
-    const double fillBase = origin + std::floor (from / 16.0) * 16.0;
+    // Keep the four-bar fill rotation in phase with the section's own bar lines.
+    const double fillBase = origin + from - std::fmod (std::floor (from / 4.0), 4.0) * 4.0;
     if (fillUntil > t && playing >= 0 && current[(size_t) playing] != nullptr)
     {
         const double end = std::min (t1, fillUntil);
@@ -415,7 +440,6 @@ void Player::playSong (double t0, double t1, bool jumped, const Block& block, co
         crashInto (destination >= 0 ? current[(size_t) destination] : nullptr, t, t1, block, out,
                    Guard { &song.main, origin, false, (protectedBits[(size_t) kSong] & 1) != 0, crashAt }, fillHit);
     }
-    const double limit = boundedPreview ? std::min (origin + song.main.lengthBeats, until) : origin + song.main.lengthBeats;
     emit (song.main, origin, false, t, t1, startPpq, limit, block, out, (protectedBits[(size_t) kSong] & 1) != 0, Guard {});
 
     playingSlot.store (playing, std::memory_order_relaxed);
@@ -423,7 +447,6 @@ void Player::playSong (double t0, double t1, bool jumped, const Block& block, co
     queuedSlot.store (-1, std::memory_order_relaxed);
     position.store (-1.0, std::memory_order_relaxed);
     songPosition.store (playing >= 0 ? at : -1.0, std::memory_order_relaxed);
-    if (at > song.main.lengthBeats) preview.store (false, std::memory_order_relaxed);
 }
 
 // Your own MIDI, untouched — except a note-off for a note a panic already silenced
@@ -464,6 +487,7 @@ void Player::process (const Host& host, int numSamples, const std::vector<MidiIn
         pending = -1;
         fillUntil = crashAt = -1.0e9;
     }
+    bool songReplaced = false;
     // pick up freshly rendered slots
     for (int i = 0; i <= kSong; ++i)
     {
@@ -473,6 +497,7 @@ void Player::process (const Host& host, int numSamples, const std::vector<MidiIn
         if (auto* fresh = incoming[(size_t) i].exchange (nullptr))
         {
             if (current[(size_t) i] != nullptr) { trash[(size_t) w] = current[(size_t) i]; trashWrite.store (next, std::memory_order_release); }
+            if (i == kSong) songReplaced = true;
             current[(size_t) i] = fresh;
             protectedBits[(size_t) i] = fresh->cachedProtection;   // producer already did the scan in setSlot
         }
@@ -523,9 +548,13 @@ void Player::process (const Host& host, int numSamples, const std::vector<MidiIn
 
         double t0 = host.playing ? host.ppq : previewPpq;
         const bool song = (host.playing ? songOn : previewSong).load (std::memory_order_relaxed) && current[kSong] != nullptr && current[kSong]->main.lengthBeats > 0;
-        if (! wasPlaying && running && prev) t0 = previewPpq = song ? previewFrom.load (std::memory_order_relaxed) : 0.0;
-        if (const double to = previewSeek.exchange (-1.0); to >= 0 && song && ! host.playing && wasPlaying) t0 = previewPpq = to;
-        const bool jumped = running && (! wasPlaying || std::abs (t0 - expected) > 0.02);
+        const double seek = previewSeek.exchange (-1.0);
+        const bool seeking = seek >= 0 && song && prev && ! stopped;
+        const bool switched = song != wasSong && ! stopped;
+        if (seeking) t0 = previewPpq = seek;
+        else if (prev && (! wasPlaying || switched))
+            t0 = previewPpq = song ? previewFrom.load (std::memory_order_relaxed) : 0.0;
+        const bool jumped = running && (! wasPlaying || seeking || switched || std::abs (t0 - expected) > 0.02);
         const double t1 = t0 + numSamples * beatsPerSample;
         const Block block { t0, beatsPerSample, numSamples };
         if (panicked)   // all notes off (yours included): release now, and stay stopped until a slot tap/key or a host jump
@@ -550,6 +579,10 @@ void Player::process (const Host& host, int numSamples, const std::vector<MidiIn
         const bool renderSong = running && song && ! stopped;
         if (renderSong)
         {
+            if (songReplaced || origin != (prev ? 0.0 : songStart.load (std::memory_order_relaxed)))
+                fillUntil = crashAt = -1.0e9;
+            fillHeld = false;
+            heldCount = 0;
             playSong (t0, t1, jumped, block, in, out);
             requestSlot.store (-1, std::memory_order_relaxed);
         }
@@ -668,9 +701,14 @@ void Player::process (const Host& host, int numSamples, const std::vector<MidiIn
 // ---------------------------------------------------------------- MIDI file
 std::vector<uint8_t> midiFile (const Performance& p, int bars, double bpm, const KitView& kit, const std::string& name, Meter meter)
 {
+    return midiFileBeats (p, bars * 4.0, bpm, kit, name, meter);
+}
+
+std::vector<uint8_t> midiFileBeats (const Performance& p, double beats, double bpm, const KitView& kit, const std::string& name, Meter meter)
+{
     constexpr int ppq = 960;
     struct Ev { int tick; bool on; int note, vel; };
-    const double end = bars * 4.0 * meter.scale();
+    const double end = beats * meter.scale();
     const int endTick = (int) std::lround (end * ppq);
     if (endTick <= 0 || bpm <= 0) return {};
     // Feed a finite clip through the live scheduler. This shares collision, grace,
@@ -679,12 +717,12 @@ std::vector<uint8_t> midiFile (const Performance& p, int bars, double bpm, const
     offline.setKit (kit);
     auto song = std::make_unique<SlotAudio>();
     song->main = p;
-    song->main.lengthBeats = bars * 4.0;
+    song->main.lengthBeats = beats;
     offline.setSong (std::move (song));
     offline.songOn = true;
     Host h { true, 0, bpm / meter.scale(), 48000 };
     const double samplesPerBeat = h.sampleRate * 60.0 / h.bpm;
-    const int64_t total = (int64_t) std::ceil (bars * 4.0 * samplesPerBeat);
+    const int64_t total = (int64_t) std::ceil (beats * samplesPerBeat);
     std::vector<MidiOut> block;
     std::vector<Ev> ev;
     std::bitset<128> active;
@@ -723,7 +761,7 @@ std::vector<uint8_t> midiFile (const Performance& p, int bars, double bpm, const
         var ((uint32_t) (e.tick - last)); last = e.tick;
         put ({ (e.on ? 0x90 : 0x80) | (kit.channel - 1), e.note, e.on ? e.vel : 0 });
     }
-    var ((uint32_t) (std::max (last, (int) (end * ppq)) - last));      // the clip is exactly N bars long
+    var ((uint32_t) (endTick - last));
     put ({ 0xFF, 0x2F, 0 });
 
     std::vector<uint8_t> f = { 'M', 'T', 'h', 'd', 0, 0, 0, 6, 0, 0, 0, 1, ppq >> 8, ppq & 255, 'M', 'T', 'r', 'k' };

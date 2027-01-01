@@ -17,7 +17,7 @@ struct SlotAudio
     bool layerSolo = false;             // the slot's percussion layer is soloed: no automatic crash/kick on top
     uint8_t cachedProtection = 0;       // bit 0 main / bit 1 fill: does the performance keep a protected hit.
                                         // Computed once by the producer in setSlot, so the audio thread never scans the notes.
-    struct Mark { double beat; int slot; };
+    struct Mark { double beat; int slot; bool transition = false; };
     std::vector<Mark> marks;            // songs only: which slot plays from where
 };
 
@@ -152,4 +152,5 @@ private:
 
 // Standard MIDI file (type 0, 960 ticks per quarter) of the first `bars` bars
 std::vector<uint8_t> midiFile (const Performance&, int bars, double bpm, const KitView&, const std::string& name, Meter meter = {});
+std::vector<uint8_t> midiFileBeats (const Performance&, double beats, double bpm, const KitView&, const std::string& name, Meter meter = {});
 } // namespace drm

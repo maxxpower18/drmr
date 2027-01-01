@@ -2,6 +2,8 @@
 #include "../engine/Sessions.h"
 #include "LanePanel.h"
 #include "SectionPanel.h"
+#include "SongTimeline.h"
+#include "TransitionPanel.h"
 using namespace drm;
 using namespace ui;
 
@@ -936,39 +938,66 @@ struct DrmrEditor::Page : juce::Component
     // ============================================================ song builder
     struct SongPage : juce::Component
     {
-        Page& o; int sel = 0, playing = -1; double at = -1; int grabbed = -1, dropAt = -1; juce::Point<float> finger; bool moving = false;
+        Page& o;
+        int sel = 0, previousSelection = -1, meter = 4;
+        SongTimeline timeline;
+        TransitionPanel transition;
+        Button addFill { "+ Fill only" }, addSilence { "+ Silence" };
+        Choice kind { "Section type", { "Groove", "Silence", "Fill only" } };
+        Stepper beats { "Beats" };
         Button done { "Done", Button::Solid }, earlier { "Earlier" }, later { "Later" }, copy { "Duplicate" }, remove { "Remove" }, suggest { "Suggest" }, clear { "Clear" }, undo { "Undo" }, follow { "" };
         Button shapeBtn { "Shape" };                // opens the compact section-shape sub-panel
         SectionPanel shapePanel;
         Choice quick { "", { "2", "4", "8", "12", "16", "32" } }, lead { "Into the next part", { "Auto", "Build", "Fill", "Ease", "Stop", "None" } }, ending { "Ending", { "None", "One hit", "Big finish" } };
-        Stepper bars { "Length" }, start { "Song starts at bar" };
+        Stepper bars { "Bars" }, start { "Song starts at bar" };
         static constexpr int quickBars[6] = { 2, 4, 8, 12, 16, 32 };
 
-        explicit SongPage (Page& pg) : o (pg), shapePanel (pg.p)
+        explicit SongPage (Page& pg) : o (pg), timeline (pg.p), shapePanel (pg.p)
         {
             setTitle ("Song");
-            for (auto* c : std::initializer_list<Component*> { &done, &earlier, &later, &copy, &remove, &suggest, &clear, &undo, &follow, &shapeBtn, &quick, &lead, &ending, &bars, &start }) addAndMakeVisible (c);
+            for (auto* c : std::initializer_list<Component*> { &timeline, &addFill, &addSilence, &kind, &beats, &done, &earlier, &later, &copy, &remove, &suggest, &clear, &undo, &follow, &shapeBtn, &quick, &lead, &ending, &bars, &start }) addAndMakeVisible (c);
+            addChildComponent (transition);
             addChildComponent (shapePanel);
+            timeline.select = [this] (int index) { sel = index; refresh(); };
+            timeline.seek = [this] (int index) { o.p.player.previewEnd = -1; o.p.player.previewSeek = beatOf (index); };
+            timeline.reorder = [this] (int from, int before) { move (from, before); };
+            timeline.resizeSection = [this] (int index, int units) { if (index == sel) setLength (units); };
+            addFill.onTap = [this] { insertRegion (Region::FillOnly); };
+            addSilence.onTap = [this] { insertRegion (Region::Silence); };
             shapePanel.section = [this] () -> const drm::Section* { return has() ? &song().sections[(size_t) sel] : nullptr; };
             shapePanel.partName = [this] { return has() ? utf (o.p.slot (song().sections[(size_t) sel].slot).name) : String(); };
             shapePanel.edit = [this] (const std::function<void (drm::Section&)>& f)   // keeps Undo intact
             {
                 change ([this, &f] (Song& s) { if (juce::isPositiveAndBelow (sel, (int) s.sections.size())) f (s.sections[(size_t) sel]); });
             };
-            shapePanel.onClose = [this] { shapeBtn.set (false); shapeBtn.repaint(); };
+            transition.edit = shapePanel.edit;
+            transition.onPreview = [this] { previewTransition(); };
+            kind.onPick = [this] (int index)
+            {
+                shapePanel.edit ([this, index] (drm::Section& x)
+                {
+                    x.region = (Region) index;
+                    if (x.region == Region::FillOnly && x.fillUnits == 6 && timeline.snap() != 6)
+                        x.fillUnits = juce::jmin (timeline.snap(), x.units());
+                    x.landingCrash = x.region == Region::FillOnly;
+                });
+            };
+            shapePanel.onClose = [this] { closeShape(); };
             shapeBtn.onTap = [this]
             {
-                if (shapePanel.isVisible()) { shapePanel.onClose(); shapePanel.setVisible (false); return; }
+                if (shapePanel.isVisible()) { closeShape(); return; }
                 if (! has()) { o.toast ("Select a part to shape it."); return; }
                 shapeBtn.set (true); shapePanel.open();
             };
             done.onTap = [this] { o.showSong (false); };
-            quick.onPick = [this] (int i) { setBars (quickBars[i]); }; bars.onStep = [this] (int d) { if (has()) setBars (song().sections[(size_t) sel].bars + d); };
+            quick.onPick = [this] (int i) { setLength (quickBars[i] * 24); };
+            bars.onStep = [this] (int d) { if (has()) setLength (part().units() + d * 24); };
+            beats.onStep = [this] (int d) { if (has()) setLength (part().units() + d * timeline.snap()); };
             lead.onPick = [this] (int i) { if (has()) change ([this, i] (Song& s) { s.sections[(size_t) sel].lead = (Lead) i; }); };
             ending.onPick = [this] (int i) { change ([i] (Song& s) { s.ending = (Ending) i; }); };
             start.onStep = [this] (int d) { change ([d] (Song& s) { s.startBar = juce::jlimit (1, 999, s.startBar + d); }); };
             earlier.onTap = [this] { if (sel > 0) move (sel, sel - 1); }; later.onTap = [this] { if (sel + 1 < size()) move (sel, sel + 2); };
-            copy.onTap = [this] { if (has() && room()) { change ([this] (Song& s) { s.sections.insert (s.sections.begin() + sel + 1, s.sections[(size_t) sel]); }); ++sel; refresh(); } };
+            copy.onTap = [this] { if (has()) insert (part()); };
             remove.onTap = [this] { if (has()) { change ([this] (Song& s) { s.sections.erase (s.sections.begin() + sel); }); sel = juce::jlimit (0, juce::jmax (0, size() - 1), sel); refresh(); } };
             suggest.onTap = [this] { change ([this] (Song& s) { const int b = s.startBar; s = suggestSong (o.p.allSlots()); s.startBar = b; }); sel = 0; refresh(); };
             clear.onTap = [this] { if (size() > 0) change ([] (Song& s) { s.sections.clear(); }); sel = 0; refresh(); };
@@ -980,40 +1009,115 @@ struct DrmrEditor::Page : juce::Component
         bool has() const { return juce::isPositiveAndBelow (sel, size()); }
         bool room() { if (size() < Song::kMaxSections) return true; o.toast ("That's the longest song DRMR can hold."); return false; }
         template <typename F> void change (F&& f) { o.p.editSong (std::forward<F> (f)); refresh(); }
-        void setBars (int n) { if (has()) change ([this, n] (Song& s) { s.sections[(size_t) sel].bars = juce::jlimit (1, Song::kMaxBars, n); }); }
-        void add (int slot)
+        const drm::Section& part() const { return song().sections[(size_t) sel]; }
+        void setLength (int units)
+        {
+            units = juce::jlimit (timeline.snap(), 24 * Song::kMaxBars, units);
+            if (! has() || units == part().units()) return;
+            shapePanel.edit ([units] (drm::Section& x)
+            {
+                x.setUnits (units);
+                x.fillUnits = juce::jmin (units, x.fillUnits);
+            });
+            timeline.refresh (sel, true);
+        }
+        void insert (drm::Section section)
         {
             if (! room()) return;
-            const int where = has() && size() > 0 && sel < size() - 1 ? sel + 1 : size();
-            change ([where, slot] (Song& s) { s.sections.insert (s.sections.begin() + where, { slot, 8, Lead::Auto }); });
-            sel = where; refresh();
+            const int where = has() ? sel + 1 : size();
+            change ([where, section] (Song& s) { s.sections.insert (s.sections.begin() + where, section); });
+            sel = where;
+            refresh();
         }
+        void insertRegion (Region type)
+        {
+            drm::Section section;
+            section.region = type;
+            section.slot = has() ? part().slot : o.p.selectedSlot();
+            section.bars = 1;
+            section.fillUnits = timeline.snap();
+            section.landingCrash = type == Region::FillOnly;
+            insert (section);
+        }
+        void add (int slot) { insert ({ slot, 8, Lead::Auto }); }
         void move (int from, int before)        // `before`: the gap it is dropped into
         {
             const int to = before > from ? before - 1 : before; if (to == from) { repaint(); return; }
             change ([from, to] (Song& s) { const auto x = s.sections[(size_t) from]; s.sections.erase (s.sections.begin() + from); s.sections.insert (s.sections.begin() + to, x); });
             sel = to; refresh();
         }
-        double beatOf (int i) const { int b = 0; for (int k = 0; k < i && k < size(); ++k) b += song().sections[(size_t) k].bars; return b * 4.0; }
+        double beatOf (int index) const { return song().startBeat (index); }
+        void previewTransition()
+        {
+            if (! has()) { o.toast ("Select a section to preview."); return; }
+            if (o.p.hostPlaying) { o.toast ("Stop the host to preview the transition."); return; }
+            int from = sel, through = sel;
+            if (part().region == Region::Groove)
+            {
+                if (sel + 1 == size()) { o.toast ("Select a part with another part after it."); return; }
+                while (through + 1 < size() && song().sections[(size_t) through + 1].region != Region::Groove) ++through;
+                from = sel + 1;
+            }
+            const double begin = juce::jmax (0.0, beatOf (from) - 4);
+            o.p.prepareSongPreview();
+            auto& player = o.p.player;
+            player.previewSong = true;
+            player.previewFrom = begin;
+            player.previewEnd = beatOf (through + 1) + 4;
+            player.previewSeek = begin;
+            player.preview = true;
+            o.toast ("Previewing the transition.");
+        }
         String length() const
         {
-            const int n = song().bars(), secs = juce::roundToInt (n * 240.0 / o.p.hostBpm);
-            return String (n) + (n == 1 ? " bar, " : " bars, ") + String (secs / 60) + ":" + String (secs % 60).paddedLeft ('0', 2) + " at " + String (juce::roundToInt (o.p.hostBpm.load())) + " BPM";
+            const int secs = juce::roundToInt (song().beatLength() * 60.0 / juce::jmax (1.0, (double) o.p.hostBpm.load()));
+            return timeline.duration (song().units()) + "    " + String (secs / 60) + ":" + String (secs % 60).paddedLeft ('0', 2)
+                 + " at " + String (juce::roundToInt (o.p.hostBpm.load())) + " BPM";
         }
         void refresh()
         {
+            sel = juce::jlimit (0, juce::jmax (0, size() - 1), sel);
             const bool any = has();
-            for (auto* c : std::initializer_list<Component*> { &quick, &lead, &bars, &earlier, &later, &copy, &remove }) c->setEnabled (any);
-            for (auto* c : std::initializer_list<Component*> { &quick, &lead, &bars }) c->setAlpha (any ? 1.0f : 0.35f);
+            const bool groove = any && part().region == Region::Groove;
+            const bool fill = any && part().region == Region::FillOnly;
+            meter = o.p.gridMeter();
+            const bool reveal = sel != previousSelection;
+            timeline.refresh (sel, reveal);
+            previousSelection = sel;
+            for (auto* c : std::initializer_list<Component*> { &quick, &kind, &bars, &beats, &earlier, &later, &copy, &remove })
+            {
+                c->setEnabled (any);
+                c->setAlpha (any ? 1.0f : 0.4f);
+            }
+            for (auto* c : std::initializer_list<Component*> { &lead, &shapeBtn })
+            {
+                c->setEnabled (groove);
+                c->setAlpha (groove ? 1.0f : 0.35f);
+            }
             if (any)
             {
-                const auto& x = song().sections[(size_t) sel]; int q = -1; for (int i = 0; i < 6; ++i) if (quickBars[i] == x.bars) q = i;
-                quick.set (q); bars.set (String (x.bars) + (x.bars == 1 ? " bar" : " bars")); lead.set ((int) x.lead);
+                const auto& x = part();
+                int q = -1;
+                for (int i = 0; i < 6; ++i) if (quickBars[i] * 24 == x.units()) q = i;
+                quick.set (q);
+                kind.set ((int) x.region);
+                bars.set (String (x.bars));
+                beats.title = meter >= 6 ? "Eighths" : "Beats";
+                beats.setTitle (beats.title);
+                const float n = (float) x.tailUnits / (float) timeline.snap();
+                beats.set (String (n, std::floor (n) == n ? 0 : 2));
+                lead.set ((int) x.lead);
                 const String was = lead.title; const String into = sel + 1 < size() ? "Into the next part" : "Into the ending"; lead.title = x.lead == Lead::Auto ? into + " (auto: " + leadName (resolveLead (song(), sel, o.p.allSlots())) + ")" : into; if (was != lead.title) lead.repaint();
             }
             earlier.setEnabled (any && sel > 0); later.setEnabled (any && sel + 1 < size()); undo.setEnabled (o.p.canUndoSong()); clear.setEnabled (size() > 0);
-            if (shapePanel.isVisible() && ! any) shapePanel.setVisible (false);
-            shapeBtn.setEnabled (any); shapeBtn.set (shapePanel.isVisible(), shapePanel.isVisible() ? "Close" : "Shape"); shapeBtn.repaint();
+            if (shapePanel.isVisible() && ! groove) shapePanel.setVisible (false);
+            if (transition.isVisible() != fill)
+            {
+                transition.setVisible (fill);
+                resized();
+            }
+            if (fill) transition.refresh (part(), meter);
+            shapeBtn.set (shapePanel.isVisible(), shapePanel.isVisible() ? "Close" : "Shape"); shapeBtn.repaint();
             if (shapePanel.isVisible()) shapePanel.refresh();
             ending.set ((int) song().ending); start.set (String (song().startBar));
             follow.set (o.p.player.songOn, o.p.player.songOn ? "Playing with your project" : "Play with my project");
@@ -1024,121 +1128,87 @@ struct DrmrEditor::Page : juce::Component
         void tick()
         {
             if (! isVisible()) return;
-            const double now = o.p.player.songPosition; int p = -1;
-            if (now >= 0) { double b = 0; for (int i = 0; i < size(); ++i) { const double e = b + song().sections[(size_t) i].bars * 4.0; if (now >= b - 1e-6 && now < e) p = i; b = e; } }
-            if (p != playing || std::abs (now - at) > 0.24)
-            {
-                const int old = playing; playing = p; at = now;
-                for (int i : { old, p }) if (juce::isPositiveAndBelow (i, size())) repaint (card (i).expanded (2).toNearestInt());
-                repaint (overview.toNearestInt());
-            }
+            if (meter != o.p.gridMeter()) refresh();
+            timeline.tick (o.p.player.songPosition);
         }
-
-        Rectangle<float> overview, area, partHead, songHead;
+        void closeShape()
+        {
+            if (shapePanel.isVisible()) { shapePanel.setVisible (false); shapeBtn.set (false); shapeBtn.repaint(); }
+        }
+        Rectangle<float> partHead, songHead, hint;
         void resized() override
         {
-            auto r = getLocalBounds().toFloat().reduced (14, 10); r.removeFromTop (46); done.setBounds (getWidth() - 104, 8, 90, 36);
-            const bool tall = getHeight() > getWidth(), low = r.getHeight() < 440.0f;
-            auto side = (tall ? r.removeFromBottom (330.0f) : r.removeFromRight (low ? 640.0f : 300.0f)).toNearestInt();
-            if (tall) r.removeFromBottom (12); else r.removeFromRight (16);
-            overview = r.removeFromTop (low ? 24.0f : 34.0f); r.removeFromTop (8); area = r;
-            // compact sub-panel in front of the parts: the narrow stack needs more room for the knobs,
-            // a wide (or very short) area keeps the compact 232 px cover where the choices sit beside them
-            const bool narrowShape = area.getWidth() < 470;
-            shapePanel.setBounds (area.toNearestInt().withHeight (juce::jmin (narrowShape ? 340 : 232, (int) area.getHeight())));
-
-            const bool two = tall || low; auto a = side, b = side;
-            if (two) { a = side.removeFromLeft (side.getWidth() / 2 - 9); side.removeFromLeft (18); b = side; }
-            const int h = two ? juce::jlimit (28, 36, (a.getHeight() - 24 - 34 - 5 * 6) / 5) : juce::jlimit (28, 36, (a.getHeight() - 48 - 14 - 68 - 9 * 6) / 9);
-            auto next = [h] (Rectangle<int>& c, int extra = 0) { auto x = c.removeFromTop (h + extra); c.removeFromTop (6); return x; };
-            auto split = [] (Rectangle<int> x, std::initializer_list<Button*> bs) { const int n = (int) bs.size(), w = (x.getWidth() + 6) / n; for (auto* c : bs) { c->setBounds (x.removeFromLeft (w - 6)); x.removeFromLeft (6); } };
-            partHead = a.removeFromTop (24).toFloat();
-            bars.setBounds (next (a, 17)); quick.setBounds (next (a)); lead.setBounds (next (a, 17)); split (next (a), { &shapeBtn, &earlier, &later }); split (next (a), { &copy, &remove });
-            if (! two) { b = a; b.removeFromTop (8); }
-            songHead = b.removeFromTop (24).toFloat();
-            follow.setBounds (next (b)); ending.setBounds (next (b, 17)); start.setBounds (next (b, 17)); split (next (b), { &suggest, &clear, &undo });
-        }
-        // stretched so the difference between a verse and a chorus is easy to see
-        static float energy (const Slot& s) { return juce::jlimit (0.12f, 1.0f, (s.intensity * 0.75f + s.complexity * 0.25f - 0.32f) / 0.52f); }
-        int columns() const { return juce::jmax (2, (int) (area.getWidth() / 146.0f)); }
-        Rectangle<float> card (int i) const
-        {
-            const int c = columns(), rows = (size() + c) / c; const float w = area.getWidth() / (float) c, h = juce::jlimit (30.0f, 88.0f, area.getHeight() / (float) juce::jmax (1, rows));
-            return Rectangle<float> (area.getX() + (float) (i % c) * w, area.getY() + (float) (i / c) * h, w, h).reduced (3);
-        }
-        int cardAt (juce::Point<float> q) const { for (int i = 0; i < size(); ++i) if (card (i).expanded (3).contains (q)) return i; return -1; }
-        void drawCard (Graphics& g, int i, Rectangle<float> r, bool lifted)
-        {
-            const auto& x = song().sections[(size_t) i]; const auto& s = o.p.slot (x.slot); const bool on = i == sel;
-            g.setColour (on ? deep : raised); g.fillRoundedRectangle (r, 7);
-            if (i == playing)
+            auto r = getLocalBounds().reduced (14, 10);
+            auto header = r.removeFromTop (40);
+            done.setBounds (header.removeFromRight (86));
+            header.removeFromRight (10);
+            addSilence.setBounds (header.removeFromRight (108));
+            header.removeFromRight (6);
+            addFill.setBounds (header.removeFromRight (112));
+            r.removeFromTop (8);
+            const bool tall = getHeight() > getWidth(), low = r.getHeight() < 550;
+            auto side = tall ? r.removeFromBottom (410) : r.removeFromRight (low ? 720 : 338);
+            if (tall) r.removeFromBottom (14); else r.removeFromRight (16);
+            shapePanel.setBounds (r.withHeight (juce::jmin (r.getHeight(), 245)));
+            if (transition.isVisible())
             {
-                juce::Graphics::ScopedSaveState ss (g); juce::Path clip; clip.addRoundedRectangle (r, 7); g.reduceClipRegion (clip);
-                g.setColour (purple.withAlpha (0.45f)); g.fillRect (r.withWidth (r.getWidth() * (float) juce::jlimit (0.0, 1.0, (at - beatOf (i)) / (x.bars * 4.0))));
+                transition.setBounds (r.removeFromBottom (low ? 158 : tall ? 216 : 194));
+                r.removeFromBottom (8);
             }
-            // how much energy this part has, as a bar down the side
-            const float e = energy (s); auto meter = r.reduced (6, 7).withWidth (4);
-            g.setColour (line); g.fillRoundedRectangle (meter, 2); g.setColour (purple.interpolatedWith (lilac, e)); g.fillRoundedRectangle (meter.withTop (meter.getBottom() - meter.getHeight() * e), 2);
-            if (on || lifted) { g.setColour (lifted ? amber : purple); g.drawRoundedRectangle (r.reduced (0.75f), 7, 1.8f); }
-            auto t = r.reduced (17, 5).withTrimmedRight (-10); const String len = String (x.bars) + (x.bars == 1 ? " bar" : " bars");
-            if (r.getHeight() < 46) { write (g, String (x.bars), t.removeFromRight (24), body (13.0f), muted, juce::Justification::centredRight); write (g, utf (s.name), t, bold (14.0f), text); return; }
-            const bool three = r.getHeight() > 66; const float h = t.getHeight() / (three ? 3.0f : 2.0f);
-            write (g, utf (s.name), t.removeFromTop (h), bold (15.0f), text);
-            write (g, len + ", from " + String (song().startBar + (int) (beatOf (i) / 4.0)), t.removeFromTop (h), body (13.0f), muted);
-            if (three) write (g, leadName (resolveLead (song(), i, o.p.allSlots())), t, body (13.0f), lilac.withAlpha (0.8f));
+            if (r.getHeight() >= 215) hint = r.removeFromBottom (26).toFloat();
+            else hint = {};
+            timeline.setBounds (r);
+
+            const bool two = tall || low;
+            auto a = side, b = side;
+            if (two) { a = side.removeFromLeft (side.getWidth() / 2 - 9); side.removeFromLeft (18); b = side; }
+            const int h = two ? juce::jlimit (32, 45, (a.getHeight() - 24 - 51 - 5 * 5) / 6)
+                              : juce::jlimit (32, 44, (a.getHeight() - 48 - 85 - 10 * 5 - 8) / 11);
+            auto next = [h] (Rectangle<int>& c, int extra = 0) { auto x = c.removeFromTop (h + extra); c.removeFromTop (5); return x; };
+            auto split = [] (Rectangle<int> x, std::initializer_list<Component*> controls)
+            {
+                int remaining = (int) controls.size();
+                for (auto* c : controls)
+                {
+                    c->setBounds (x.removeFromLeft ((x.getWidth() + 6) / remaining - 6));
+                    x.removeFromLeft (6);
+                    --remaining;
+                }
+            };
+            partHead = a.removeFromTop (24).toFloat();
+            kind.setBounds (next (a, 17));
+            split (next (a, 17), { &bars, &beats });
+            quick.setBounds (next (a));
+            lead.setBounds (next (a, 17));
+            split (next (a), { &shapeBtn, &earlier, &later });
+            split (next (a), { &copy, &remove });
+            if (! two) { b = a; b.removeFromTop (3); }
+            songHead = b.removeFromTop (24).toFloat();
+            follow.setBounds (next (b));
+            ending.setBounds (next (b, 17));
+            start.setBounds (next (b, 17));
+            split (next (b), { &suggest, &clear, &undo });
         }
         void paint (Graphics& g) override
         {
-            g.setColour (panel); g.fillRoundedRectangle (getLocalBounds().toFloat(), 10); g.setColour (line); g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (0.5f), 10, 1);
-            write (g, "SONG", { 14, 6, 80, 40 }, bold (24.0f), lilac);
-            write (g, size() == 0 ? String ("Tap a slot above to add it, or let Suggest build a typical song.") : length() + ".  Tap a slot above to add it. Drag parts to reorder.", { 88, 8, (float) getWidth() - 204, 40 }, body (16.0f), text);
-            heading (g, has() ? utf (o.p.slot (song().sections[(size_t) sel].slot).name).toUpperCase() : String ("NO PART SELECTED"), partHead); heading (g, "WHOLE SONG", songHead);
-
-            g.setColour (ink); g.fillRoundedRectangle (overview, 6);
-            const double all = song().bars() * 4.0;
-            if (all > 0)
+            g.setColour (panel);
+            g.fillRoundedRectangle (getLocalBounds().toFloat(), 10);
+            g.setColour (line);
+            g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (0.5f), 10, 1);
+            write (g, "SONG", { 14, 10, 74, 40 }, bold (24), lilac);
+            write (g, size() ? length() : String ("Tap a slot above to insert a groove"), { 90, 10, (float) addFill.getX() - 98, 40 }, body (16), text);
+            String label = "NO SECTION SELECTED";
+            if (has())
             {
-                for (int i = 0; i < size(); ++i)        // the shape of the song: width is time, height is energy
-                {
-                    const auto& x = song().sections[(size_t) i]; const auto& s = o.p.slot (x.slot); const float e = energy (s);
-                    auto b = Rectangle<float> (overview.getX() + overview.getWidth() * (float) (beatOf (i) / all), overview.getY(), overview.getWidth() * (float) (x.bars * 4.0 / all), overview.getHeight()).reduced (1, 3);
-                    g.setColour (i == sel ? purple : purple.withAlpha (0.42f)); g.fillRoundedRectangle (b.withTop (b.getBottom() - b.getHeight() * e), 2.5f);
-                }
-                if (at >= 0) { g.setColour (amber); g.fillRect (overview.getX() + overview.getWidth() * (float) (at / all), overview.getY(), 2.0f, overview.getHeight()); }
+                String name = utf (o.p.slot (part().slot).name);
+                if (part().region == Region::Silence) name = "Silence";
+                if (part().region == Region::FillOnly) name = "Fill only";
+                label = String (sel + 1) + "   " + name.toUpperCase() + "    /    " + timeline.duration (part().units());
             }
-            for (int i = 0; i < size(); ++i) { if (moving && i == grabbed) { g.setColour (line); g.drawRoundedRectangle (card (i).reduced (1), 7, 1); } else drawCard (g, i, card (i), false); }
-            if (! moving && size() < Song::kMaxSections) { auto r = card (size()); g.setColour (line); g.drawRoundedRectangle (r.reduced (1), 7, 1.2f); write (g, "+  tap a slot", r, body (13.5f), dim, juce::Justification::centred); }
-            if (moving)
-            {
-                if (dropAt >= 0) { const auto r = card (dropAt); g.setColour (amber); g.fillRoundedRectangle (r.getX() - 5, r.getY(), 4, r.getHeight(), 2); }
-                drawCard (g, grabbed, card (grabbed).withCentre (finger), true);
-            }
-        }
-        void mouseDown (const juce::MouseEvent& e) override
-        {
-            moving = false; grabbed = cardAt (e.position);
-            if (grabbed >= 0) { sel = grabbed; refresh(); }
-            else if (overview.contains (e.position) && size() > 0)
-            {
-                const double beat = (e.position.x - overview.getX()) / overview.getWidth() * song().bars() * 4.0;
-                for (int i = 0; i < size(); ++i) if (beat >= beatOf (i)) sel = i;
-                refresh(); jump();
-            }
-        }
-        void jump() { o.p.player.previewEnd = -1; o.p.player.previewSeek = beatOf (sel); }          // only does something while Preview runs
-        void closeShape() { if (shapePanel.isVisible()) { shapePanel.setVisible (false); shapeBtn.set (false); shapeBtn.repaint(); } }
-        void mouseDrag (const juce::MouseEvent& e) override
-        {
-            if (grabbed < 0 || (! moving && e.getDistanceFromDragStart() < 12)) return;
-            moving = true; finger = e.position; float best = 1.0e9f;
-            for (int i = 0; i <= size(); ++i) { const auto r = card (i); const float d = std::abs (r.getX() - finger.x) + 3.0f * std::abs (r.getCentreY() - finger.y); if (d < best) { best = d; dropAt = i; } }
-            repaint();
-        }
-        void mouseUp (const juce::MouseEvent&) override
-        {
-            const bool was = moving; moving = false;
-            if (was && dropAt >= 0) move (grabbed, dropAt); else if (grabbed >= 0) jump();
-            grabbed = dropAt = -1;
+            heading (g, label, partHead);
+            heading (g, "WHOLE SONG", songHead);
+            if (! hint.isEmpty() && has())
+                write (g, "Drag a handle to resize by beat. Drag a section to move it. Tap the ruler to jump.", hint, body (14), muted);
         }
     } songPage { *this };
 
@@ -1369,17 +1439,7 @@ struct DrmrEditor::Page : juce::Component
         play.onLongTap = [this]
         {
             if (! songPage.isVisible()) { play.onTap(); return; }
-            const int next = songPage.sel + 1;
-            if (next <= 0 || next >= songPage.size()) { toast ("Select a part with another part after it."); return; }
-            if (p.hostPlaying) { toast ("Stop the host to preview the transition."); return; }
-            p.prepareSongPreview();
-            const double boundary = songPage.beatOf (next);
-            p.player.previewSong = true;
-            p.player.previewFrom = boundary - 4;
-            p.player.previewEnd = boundary + 4;
-            p.player.previewSeek = boundary - 4;
-            p.player.preview = true;
-            toast ("Previewing one bar on each side of the transition.");
+            songPage.previewTransition();
         };
         songBtn.onTap = [this] { showSong (! songPage.isVisible()); };
         fillNow.onTap = [this] { p.player.requestFill = true; };
@@ -1682,7 +1742,7 @@ struct DrmrEditor::Page : juce::Component
         if (whole) what = compact ? "Drag the song" : (songPage.size() > 0 ? "Drag the whole song to a track" : "Add a slot to start your song");
         else what = compact ? "Drag " + utf (p.current().name) : "Drag " + utf (p.current().name) + " to a track";
         write (g, what, t, bold (compact ? 15.0f : 17.0f), ink);
-        if (whole) write (g, String (p.song().bars()) + " bars", barsPick.getBounds().toFloat(), bold (16.0f), lilac, juce::Justification::centredLeft);
+        if (whole) write (g, songPage.timeline.duration (p.song().units()), barsPick.getBounds().toFloat(), bold (16.0f), lilac, juce::Justification::centredLeft);
         else write (g, p.dragBars == 1 ? "bar" : "bars", barsLabel.toFloat(), body (13.5f), muted);
     }
     void paintOverChildren (Graphics& g) override

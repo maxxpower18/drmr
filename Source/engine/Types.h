@@ -1,5 +1,6 @@
 // DRMR engine - shared types. No JUCE here, so everything can be unit-tested alone.
 #pragma once
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <string>
@@ -237,11 +238,25 @@ struct Performance
 // ---------------------------------------------------------------- a whole song
 enum class Lead : int { Auto, Build, Fill, PullBack, Stop, Straight, Count };       // how a section hands over to the next
 enum class Ending : int { None, Hit, Big, Count };
+enum class Region { Groove, Silence, FillOnly };
 // energy/density: percentage-point shifts against the slot, -50..50. entry: -1 inherit,
 // 0 off, 1..64 the bar the percussion layer comes in. ramp: 0 immediate, else bars from
 // source to target. transition: 0 automatic, 1..4 the last beats given over to a fill.
 struct Section { int slot = 0, bars = 8; Lead lead = Lead::Auto;
-    int energy = 0, density = 0, entry = -1, ramp = 0, transition = 0; };
+    int energy = 0, density = 0, entry = -1, ramp = 0, transition = 0;
+    Region region = Region::Groove;
+    int tailUnits = 0, fillUnits = 6, fillStyle = 0, fillIntensity = 75, fillComplexity = 55, fillSeed = 0;
+    bool fillLocked = false, landingCrash = true;
+
+    int units() const { return bars * 24 + tailUnits; }
+    void setUnits (int value)
+    {
+        value = std::clamp (value, 1, 64 * 24);
+        bars = value / 24;
+        tailUnits = value % 24;
+    }
+    double beatLength() const { return units() / 6.0; }
+};
 
 extern const int roleVoice[];       // roles() without the names, for the audio thread
 extern const bool roleLayer[];
@@ -278,6 +293,19 @@ struct Song
     Ending ending = Ending::Big;
     int startBar = 1;               // the bar of your project where the song begins
     static constexpr int kMaxSections = 48, kMaxBars = 64;
-    int bars() const { int n = 0; for (const auto& s : sections) n += s.bars; return n + (sections.empty() || ending == Ending::None ? 0 : 1); }
+    int units() const
+    {
+        int total = sections.empty() || ending == Ending::None ? 0 : 24;
+        for (const auto& section : sections) total += section.units();
+        return total;
+    }
+    double beatLength() const { return units() / 6.0; }
+    double startBeat (int index) const
+    {
+        int total = 0;
+        for (int i = 0; i < index && i < (int) sections.size(); ++i) total += sections[(size_t) i].units();
+        return total / 6.0;
+    }
+    int bars() const { return (units() + 23) / 24; }
 };
 } // namespace drm

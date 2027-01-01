@@ -255,6 +255,88 @@ int main()
     check (isp.valid && isp.tracks == 1 && isp.noteOns == 0 && isp.endTick == inspect (songCombined).endTick,
         "The song's percussion export keeps the clip length on one track");
 
+    const auto previousProject = p.snapshot();
+    p.editSong ([] (drm::Song& song)
+    {
+        song.ending = drm::Ending::None;
+        song.sections = { { 1, 1 }, { 1, 0 } };
+        auto& gap = song.sections.back();
+        gap.region = drm::Region::FillOnly;
+        gap.setUnits (11);
+        gap.fillUnits = 3;
+        gap.fillStyle = 13;
+        gap.fillIntensity = 88;
+        gap.fillComplexity = 21;
+        gap.fillSeed = 92341;
+        gap.fillLocked = true;
+        gap.landingCrash = false;
+    });
+    const auto partial = p.snapshot();
+    const auto partialFile = p.writeSong();
+    const auto partialMidi = bytesOf (partialFile);
+    check (inspect (partialMidi).endTick == 35 * 160 && ! partialFile.getFileName().contains ("2 bars"),
+        "A fractional song ends on the exact tick and its name reflects the partial bar");
+    const auto emptyPart = inspect (bytesOf (p.writeSong (DrmrProcessor::PartExport::Percussion)));
+    check (emptyPart.endTick == 35 * 160, "Part exports keep fractional song length");
+    p.editSong ([] (drm::Song& song) { song.sections.back().region = drm::Region::Silence; });
+    DrmrPump::pump (p);
+    const auto silent = bytesOf (p.writeSong());
+    check (silent != partialMidi && inspect (silent).endTick == 35 * 160,
+        "A region edit invalidates the song render even with identical duration");
+    p.undoSong();
+    check (bytesOf (p.writeSong()) == partialMidi, "Undo restores the fill during a background render");
+    p.bringBack (partial);
+    const auto restoredGap = p.song().sections.back();
+    check (restoredGap.region == drm::Region::FillOnly && restoredGap.bars == 0 && restoredGap.tailUnits == 11
+        && restoredGap.fillUnits == 3 && restoredGap.fillStyle == 13 && restoredGap.fillIntensity == 88
+        && restoredGap.fillComplexity == 21 && restoredGap.fillSeed == 92341 && restoredGap.fillLocked
+        && ! restoredGap.landingCrash && bytesOf (p.writeSong()) == partialMidi, "Exact transition settings and performance survive recall");
+    auto malformed = partial.createCopy();
+    auto badPart = malformed.getChildWithName ("SONG").getChild (1);
+    badPart.setProperty ("region", 82, nullptr);
+    badPart.setProperty ("tailUnits", -23, nullptr);
+    badPart.setProperty ("fillUnits", 999, nullptr);
+    badPart.setProperty ("fillStyle", 200, nullptr);
+    badPart.setProperty ("fillIntensity", -3, nullptr);
+    badPart.setProperty ("fillComplexity", 120, nullptr);
+    badPart.setProperty ("fillSeed", -1, nullptr);
+    p.bringBack (malformed);
+    const auto repaired = p.song().sections.back();
+    check (repaired.region == drm::Region::Groove && repaired.units() == 1 && repaired.fillUnits == 24
+        && repaired.fillStyle == 18 && repaired.fillIntensity == 0 && repaired.fillComplexity == 100
+        && repaired.fillSeed == 0, "Malformed transition settings stay within their ranges");
+    p.bringBack (previousProject);
+
+    // One block spans two exact boundaries. A held manual fill must yield to
+    // the gap, and a fill requested during silence must leave the landing alone.
+    for (int blockSize : { 256, 8192 })
+    {
+        drm::Player player;
+        auto groove = std::make_unique<drm::SlotAudio>();
+        groove->fill.lengthBeats = 4;
+        groove->fill.notes = { { 0, 0, drm::Snare, 110 }, { 0.25, 0, drm::Snare, 110 } };
+        player.setSlot (0, std::move (groove));
+        auto song = std::make_unique<drm::SlotAudio>();
+        song->main.lengthBeats = 0.5;
+        song->marks = { { 0, 0 }, { 1.0 / 6, 0, true }, { 2.0 / 6, 0 } };
+        song->main.notes = { { 2.0 / 6, 0, drm::Kick, 105 }, { 0.5, 0, drm::Snare, 100 } };
+        player.setSong (std::move (song));
+        player.songOn = true;
+        player.requestFill = true;
+        drm::Host transport { true, 0, 120, 48000 };
+        std::vector<drm::MidiOut> events;
+        std::vector<int> attacks;
+        for (int offset = 0; offset < 16384; offset += blockSize)
+        {
+            transport.ppq = offset / 24000.0;
+            if (offset >= 4000 && offset < 8000) player.requestFill = true;
+            player.process (transport, blockSize, {}, events);
+            for (auto e : events) if (e.velocity > 0) attacks.push_back (offset + e.sample);
+        }
+        check (attacks.size() == 2 && attacks[0] == 0 && std::abs (attacks[1] - 8000) <= 1,
+            "Manual fills stop before fractional silence and the song ends without a retrigger");
+    }
+
     // the splitter itself: tagged notes go where they belong
     drm::Performance source;
     source.lengthBeats = 16.0;

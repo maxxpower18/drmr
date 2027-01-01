@@ -31,7 +31,7 @@ Performance performFills (const Slot&, double bpm = 120.0);         // 4 bars, e
 // lane.frozen.clear(); lane.pinLength = 0.
 void pinLane (Slot&, int lane, const Performance&);
 
-struct SectionMark { double beat; int slot; };
+struct SectionMark { double beat; int slot; bool transition = false; };
 Lead resolveLead (const Song&, int section, const std::array<Slot, kNumSlots>&);     // what "Auto" decides
 Performance performSong (const Song&, const std::array<Slot, kNumSlots>&, double bpm, std::vector<SectionMark>* marks = nullptr);
 Song suggestSong (const std::array<Slot, kNumSlots>&);          // a typical arrangement, using the slots' names

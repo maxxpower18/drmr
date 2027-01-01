@@ -1,4 +1,4 @@
-# DRMR 1.0
+# DRMR 1.1
 
 DRMR is a MIDI drummer for iPad. Open the standalone app to audition grooves with its preview kit, or put the AUv3 MIDI effect before a drum sampler in your host. The host supplies tempo and transport. The sampler supplies the sounds.
 
@@ -26,14 +26,27 @@ A selection pairs a drummer with a score. Some scores are shared within a genre.
 
 **Sessions** uses DR4MM3R 1.8.1’s two-bar scores, individual player profiles and original fill engine. Its written 4/4 scores adapt to the other supported meters. **Touch → Evolve** plays four 4-bar passes over 16 bars. Under **Pass**, choose a letter to repeat that interpretation or return to Automatic. This chooses variation, while **Pin** captures exact lane events. **Fill style** offers Auto and 18 orchestrations. Sessions fills occupy up to the last two beats of a bar. Longer transition windows retain the groove before the fill.
 
+## Song
+
+Open **Song** and tap slots in playback order, or use **Suggest** to build an arrangement from your slot names. Tap a section to edit it. Drag the body to reorder it or drag its right edge to change its length. Edges snap to beats in the current meter. Use **Bars** and **Beats** for precise edits. **+** and **−** zoom around the selected part. Drag the scrollbar to move along a long song or tap **Fit** to see it all.
+
+### Put a fill before the chorus
+
+1. In 4/4, add four bars of **Pre-Chorus** followed by four bars of **Chorus 1**. Select Pre-Chorus and tap **+ Fill only**. The inserted bar leaves three beats silent, plays a fill on beat four, then lands on Chorus 1. The chorus now starts at bar 6.
+2. To keep the chorus at bar 5, shorten Pre-Chorus by one bar. To use an existing one-bar section as the transition, select it and change **Section type** to **Fill only**. Conversion keeps its place and length. **+ Silence** inserts a rest after the selection.
+3. For a pickup on the **last eighth note**, leave the transition at one bar and reduce **Fill length** to half a beat. The rest grows to three and a half beats. Adjusting **Silence** changes the total length and moves the chorus with it.
+4. Pick **Auto** or one of 18 styles. **Intensity** changes the force of the strokes and **Complexity** adjusts detail. Tap **Regenerate** for another take and **Lock** to disable regeneration. **Crash on landing** places a single crash at the start of the following groove, subject to its cymbal mute and percussion solo. With the host stopped, tap **Preview** to hear the approach, pickup and landing.
+
+Each section can span up to 64 bars and the song holds up to 48 sections. A fill occupies at most one bar and always ends at the section boundary. The rest of that section is silent. Both libraries use the same standalone fill generator here. Groove lanes, pins, slot mutes and the percussion layer apply to groove sections. A transition takes over the preceding groove’s automatic exit fill. **Ending** adds a separate final bar for **One hit** or **Big finish**. Choose **None** to stop at the last section boundary.
+
+On a groove, **Shape** adjusts energy and density by up to 50 percentage points. **Percussion enters** controls when the second player joins. **Ramp** eases the change over 1, 2, 4 or 8 bars. **Fill in last** assigns the final 1–4 beats to the slot’s own fill engine. Drag the song to your host for a single MIDI clip, or enable **Play with my project** and set the starting bar. Tap **Song** again or **Done** to close the builder.
+
 ## Controls
 
-- **Transition preview** works with the host stopped. In Song, select a section with a following section and hold Preview to hear the last bar and the next downbeat through the end of that bar.
 - **Editing a favorite** leaves the original intact. Change its settings and tap the star to update a matching variation or save a new one. Tap a filled star and choose Remove to delete it.
 
 - **Slots**: 20 grooves with names. Keys C2 to G3 switch between them (G#3 = fill, A3 = stop). Arrange a song with a MIDI clip of slot notes, or tap slots live; a tapped slot waits for the next bar. The selected slot is outlined, and the slot currently playing fills up with its progress.
 - **Stop**: the header **Stop** button is a panic button — all notes off, immediately (your own notes passing through included, and the built-in preview kit in the standalone app), and the drummer stays stopped until you tap a slot (or the host loops/jumps). That holds in Song mode too, and a slot tap or preview jump made just *before* Stop cannot restart it. Use it when things get away from you live. Host all-notes-off (CC 120/123) now does the same.
-- **Song**: opens the song builder; tap **Song** again or **Done** to close it. Tap slots to line them up, drag parts to reorder them, and tap a part to set its length. **Suggest** makes a song from your slot names. The drummer leads into each next part: a bigger build into a louder one, a pull-back into a quieter one, or choose it yourself. With a part selected, **Shape** opens section shape: **Energy** and **Density** lean that part against its slot by up to ±50 percentage points, **Percussion enters** holds the layer back to inherit from the slot, stay off, or join on bar 1–64 of the part, **Ramp** eases the handover from the previous part over 1, 2, 4 or 8 bars or applies it immediately, and **Fill in last** gives the final 1–4 beats of the part over to a fill (Auto lets the drummer decide). End with one hit, a big finish or nothing. Then drag the teal bar to get the whole drum track as one clip, or turn on **Play with my project** and the song follows your DAW from the bar you choose.
 - **Shuffle**: a new variation of the same groove by the same drummer. **Back** returns to the ones before — **long-pressing Shuffle** (about 0.6 s, fired while you are still holding it; the button brightens) does the same as Back, and a plain short tap shuffles on release as usual. If everything left is locked, muted, or replaced by your own kick/snare steps, Shuffle tells you there is nothing audible left to change instead of silently "shuffling" silence. Close the **padlock** on a part to keep it while the rest is shuffled (hats and cymbals share one, so do toms and perc).
 - **Star**: keeps the groove as you hear it, with its shuffle, pad and knob settings. **Favorites** lists them; tap one to put it in the current slot of any project. Favorites are one tap away in the patterns area, and which of Grooves/Favorites you left open is remembered.
 - **Pad**: right is busier, left is simpler. Up is louder and looser (hats open up), down is softer and tighter (hats close, crashes become rides, accents drop more than ghost notes). The small plus (+) marks the groove’s home position. Double-tap the XY pad to return there. The knobs below shape swing, feel, humanize, dynamics, ghost notes, hats and fills.

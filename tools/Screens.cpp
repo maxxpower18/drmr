@@ -131,8 +131,86 @@ int main (int argc, char** argv)
     p.editKit ([&] (drm::Kit& k) { k = mappedKit; });
     tap ("Song"); p.player.songOn = true; host.ppq = 4 * 25; run (1.0); shot ("song", 1194, 834); shot ("song_strip", 1194, 420); shot ("song_portrait", 834, 1194);
     // section shaping overlay, opened with the Shape button
-    tap ("Shape"); run (0.1); shot ("shape", 1194, 834); shot ("shape_strip", 1194, 420); shot ("shape_portrait", 834, 1194); tap ("Done"); run (0.1);
-    tap ("Song"); p.player.songOn = false;
+    auto visible = [&] (auto&& self, juce::Component& root, const juce::String& title) -> juce::Component*
+    {
+        if (root.getTitle() == title) return &root;
+        for (auto* child : root.getChildren())
+            if (child->isVisible())
+                if (auto* found = self (self, *child, title)) return found;
+        return nullptr;
+    };
+    tap ("Shape"); run (0.1);
+    auto* shape = visible (visible, page, "Section shape");
+    if (! shape) { std::fprintf (stderr, "Shape did not open\n"); return 1; }
+    shot ("shape", 1194, 834); shot ("shape_strip", 1194, 420); shot ("shape_portrait", 834, 1194);
+    // Both the page and the overlay have a Done button.
+    auto* closeShape = dynamic_cast<ui::Button*> (visible (visible, *shape, "Done"));
+    if (! closeShape) { std::fprintf (stderr, "Section shape has no Done button\n"); return 1; }
+    closeShape->onTap();
+    run (0.1);
+    if (shape->isVisible()) { std::fprintf (stderr, "Shape did not close\n"); return 1; }
+
+    const auto originalSong = p.song();
+    p.player.songOn = false;
+    p.editSong ([] (drm::Song& s)
+    {
+        s = {};
+        s.sections = { { 3, 4 }, { 4, 4 } };    // Pre-Chorus, Chorus 1
+        s.ending = drm::Ending::None;
+    });
+    ed->setSize (1194, 834);
+    run (0.1);
+    auto* timeline = visible (visible, page, "Song timeline");
+    if (! timeline) { std::fprintf (stderr, "Missing song timeline\n"); return 1; }
+    tap ("Fit");
+    // The boundary is at the midpoint of two equally sized sections. Drag
+    // one bar to select the first part, verify the edit, then put it back.
+    auto drag = [&] (float fromX, float toX)
+    {
+        auto& c = *timeline;
+        const auto src = juce::Desktop::getInstance().getMainMouseSource();
+        const auto now = juce::Time::getCurrentTime();
+        const juce::Point<float> from { fromX, c.getHeight() * 0.5f - 5 };
+        const juce::Point<float> to { toX, from.y };
+        juce::MouseEvent down (src, from, juce::ModifierKeys::leftButtonModifier, 1, 0, 0, 0, 0, &c, &c, now, from, now, 1, false);
+        juce::MouseEvent move (src, to, juce::ModifierKeys::leftButtonModifier, 1, 0, 0, 0, 0, &c, &c, now, from, now, 1, true);
+        c.mouseDown (down);
+        c.mouseDrag (move);
+        c.mouseUp (move);
+    };
+    const float midpoint = timeline->getWidth() * 0.5f;
+    const float oneBar = (timeline->getWidth() - 34) / 8.0f;
+    drag (midpoint, midpoint - oneBar);
+    if (p.song().sections[0].units() != 72) { std::fprintf (stderr, "Timeline boundary did not move\n"); return 1; }
+    drag (midpoint - oneBar, midpoint);
+    tap ("+ Fill only");
+    run (0.1);
+    const auto& parts = p.song().sections;
+    if (parts.size() != 3 || parts[0].units() != 96 || parts[1].region != drm::Region::FillOnly
+        || parts[1].units() != 24 || parts[1].fillUnits != 6 || parts[2].slot != 4 || p.song().startBeat (2) != 20)
+    {
+        std::fprintf (stderr, "Fill insertion failed\n");
+        return 1;
+    }
+    const int seed = parts[1].fillSeed;
+    tap ("Regenerate");
+    run (0.1);
+    if (parts[1].fillSeed == seed) { std::fprintf (stderr, "Fill did not regenerate\n"); return 1; }
+    const int take = parts[1].fillSeed;
+    tap ("Lock");
+    run (0.1);
+    auto* regenerate = visible (visible, page, "Regenerate");
+    if (! parts[1].fillLocked || ! regenerate || regenerate->isEnabled() || parts[1].fillSeed != take)
+    {
+        std::fprintf (stderr, "Fill lock failed\n");
+        return 1;
+    }
+    tap ("Fit");
+    shot ("transition", 1194, 834);
+    shot ("transitionPortrait", 834, 1194);
+    shot ("transitionStrip", 1194, 420);
+    tap ("Song");
+    p.editSong ([&] (drm::Song& s) { s = originalSong; });
     // The favorites view shows whatever this machine already has: nothing is starred here,
     // so no user favorite is ever created, updated or removed.
     p.select (4, false); ++p.stateVersion; run (0.1); tap ("Favorites"); shot ("favorites", 1194, 834); tap ("Back to");

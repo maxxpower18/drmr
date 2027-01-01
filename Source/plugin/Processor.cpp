@@ -101,6 +101,15 @@ void DrmrProcessor::renderSong (bool background)
         h = fnvMix (h, (uint64_t) (uint32_t) x.entry);
         h = fnvMix (h, (uint64_t) (uint32_t) x.ramp);
         h = fnvMix (h, (uint64_t) (uint32_t) x.transition);
+        h = fnvMix (h, (uint64_t) (uint32_t) x.region);
+        h = fnvMix (h, (uint64_t) (uint32_t) x.tailUnits);
+        h = fnvMix (h, (uint64_t) (uint32_t) x.fillUnits);
+        h = fnvMix (h, (uint64_t) (uint32_t) x.fillStyle);
+        h = fnvMix (h, (uint64_t) (uint32_t) x.fillIntensity);
+        h = fnvMix (h, (uint64_t) (uint32_t) x.fillComplexity);
+        h = fnvMix (h, (uint64_t) (uint32_t) x.fillSeed);
+        h = fnvMix (h, (uint64_t) (uint32_t) x.fillLocked);
+        h = fnvMix (h, (uint64_t) (uint32_t) x.landingCrash);
     }
     for (const auto& s : slots) h = fnvMix (h, slotHashOf (s));
     std::unique_ptr<SlotAudio> a;
@@ -125,7 +134,7 @@ void DrmrProcessor::renderSong (bool background)
             std::vector<SectionMark> marks;
             auto result = std::make_unique<SlotAudio>();
             result->main = performSong (song, *bank, bpm, &marks);
-            for (const auto& m : marks) result->marks.push_back ({ m.beat, m.slot });
+            for (const auto& m : marks) result->marks.push_back ({ m.beat, m.slot, m.transition });
             return result;
         };
         if (background)
@@ -422,8 +431,15 @@ drm::Performance DrmrProcessor::partOf (const drm::Performance& source, PartExpo
 juce::File DrmrProcessor::writeSong (PartExport part)
 {
     renderSong();
-    return midiInto ("DRMR Song " + barsText (arrangement.bars()) + partSuffix (part),
-                     midiFile (partOf (songNotes, part), arrangement.bars(), hostBpm, viewOf (drums), "DRMR Song", renderedMeter));
+    const int units = arrangement.units();
+    auto length = barsText (units / 24);
+    if (units % 24 != 0)
+    {
+        const auto fraction = juce::String (units % 24) + " of 24";
+        length = units >= 24 ? length + " plus " + fraction : fraction + " bar units";
+    }
+    return midiInto ("DRMR Song " + length + partSuffix (part),
+                     midiFileBeats (partOf (songNotes, part), arrangement.beatLength(), hostBpm, viewOf (drums), "DRMR Song", renderedMeter));
 }
 
 // What the pattern grid shows the drummer doing: one public truth for the screen. Reads
@@ -813,6 +829,15 @@ juce::ValueTree saveArrangement (const Song& s)
         e.setProperty ("slot", x.slot, nullptr); e.setProperty ("bars", x.bars, nullptr); e.setProperty ("lead", (int) x.lead, nullptr);
         e.setProperty ("energy", x.energy, nullptr); e.setProperty ("density", x.density, nullptr);
         e.setProperty ("entry", x.entry, nullptr); e.setProperty ("ramp", x.ramp, nullptr); e.setProperty ("transition", x.transition, nullptr);
+        e.setProperty ("region", (int) x.region, nullptr);
+        e.setProperty ("tailUnits", x.tailUnits, nullptr);
+        e.setProperty ("fillUnits", x.fillUnits, nullptr);
+        e.setProperty ("fillStyle", x.fillStyle, nullptr);
+        e.setProperty ("fillIntensity", x.fillIntensity, nullptr);
+        e.setProperty ("fillComplexity", x.fillComplexity, nullptr);
+        e.setProperty ("fillSeed", x.fillSeed, nullptr);
+        e.setProperty ("fillLocked", x.fillLocked, nullptr);
+        e.setProperty ("landingCrash", x.landingCrash, nullptr);
         t.appendChild (e, nullptr);
     }
     return t;
@@ -827,7 +852,9 @@ Song loadArrangement (const juce::ValueTree& t)
         {
             Section x;
             x.slot = juce::jlimit (0, kNumSlots - 1, (int) e.getProperty ("slot", 0));
-            x.bars = juce::jlimit (1, Song::kMaxBars, (int) e.getProperty ("bars", 8));
+            const int bars = juce::jlimit (0, Song::kMaxBars, (int) e.getProperty ("bars", 8));
+            const int tail = juce::jlimit (0, 23, (int) e.getProperty ("tailUnits", 0));
+            x.setUnits (std::max (1, bars * 24 + tail));
             x.lead = (Lead) juce::jlimit (0, (int) Lead::Count - 1, (int) e.getProperty ("lead", 0));
             x.energy = juce::jlimit (-50, 50, (int) e.getProperty ("energy", 0));
             x.density = juce::jlimit (-50, 50, (int) e.getProperty ("density", 0));
@@ -841,6 +868,15 @@ Song loadArrangement (const juce::ValueTree& t)
                 default: x.ramp = 0; break;
             }
             x.transition = juce::jlimit (0, 4, (int) e.getProperty ("transition", 0));
+            const int region = (int) e.getProperty ("region", 0);
+            if (region == (int) Region::Silence || region == (int) Region::FillOnly) x.region = (Region) region;
+            x.fillUnits = juce::jlimit (1, 24, (int) e.getProperty ("fillUnits", x.fillUnits));
+            x.fillStyle = juce::jlimit (0, 18, (int) e.getProperty ("fillStyle", x.fillStyle));
+            x.fillIntensity = juce::jlimit (0, 100, (int) e.getProperty ("fillIntensity", x.fillIntensity));
+            x.fillComplexity = juce::jlimit (0, 100, (int) e.getProperty ("fillComplexity", x.fillComplexity));
+            x.fillSeed = juce::jlimit (0, 99999, (int) e.getProperty ("fillSeed", x.fillSeed));
+            x.fillLocked = (bool) e.getProperty ("fillLocked", false);
+            x.landingCrash = (bool) e.getProperty ("landingCrash", true);
             s.sections.push_back (x);
         }
     return s;
