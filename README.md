@@ -28,7 +28,9 @@ A selection pairs a drummer with a score. Some scores are shared within a genre.
 
 ## Song
 
-Open **Song** and tap slots in playback order, or use **Suggest** to build an arrangement from your slot names. Tap a section to edit it. Drag the body to reorder it or drag its right edge to change its length. Edges snap to beats in the current meter. Use **Bars** and **Beats** for precise edits. **+** and **−** zoom around the selected part. Drag the scrollbar to move along a long song or tap **Fit** to see it all.
+Open **Song** and tap slots in playback order, or use **Suggest** to build an arrangement from your slot names. Tap a section to edit it. Drag the body to reorder it or drag its right edge to change its length. In 4/4 and 3/4, edges snap to whole beats and each tap on **Beats** changes the length by half a beat (one eighth note). In 6/8 and 12/8, edges and the **Eighths** control both move by eighth notes. Use **Bars** for whole bars.
+
+The timeline’s **+** and **−** zoom around the selected part. Drag the scrollbar to move along a long song or tap **Fit** to see it all.
 
 ### Put a fill before the chorus
 
@@ -36,6 +38,8 @@ Open **Song** and tap slots in playback order, or use **Suggest** to build an ar
 2. To keep the chorus at bar 5, shorten Pre-Chorus by one bar. To use an existing one-bar section as the transition, select it and change **Section type** to **Fill only**. Conversion keeps its place and length. **+ Silence** inserts a rest after the selection.
 3. For a pickup on the **last eighth note**, leave the transition at one bar and reduce **Fill length** to half a beat. The rest grows to three and a half beats. Adjusting **Silence** changes the total length and moves the chorus with it.
 4. Pick **Auto** or one of 18 styles. **Intensity** changes the force of the strokes and **Complexity** adjusts detail. Tap **Regenerate** for another take and **Lock** to disable regeneration. **Crash on landing** places a single crash at the start of the following groove, subject to its cymbal mute and percussion solo. With the host stopped, tap **Preview** to hear the approach, pickup and landing.
+
+To hear the groove until the last eighth note of bar 4, set Pre-Chorus to three bars plus 3.5 beats. Set the following **Fill only** section to half a beat with **Silence** at zero. The chorus still starts at bar 5.
 
 Each section can span up to 64 bars and the song holds up to 48 sections. A fill occupies at most one bar and always ends at the section boundary. The rest of that section is silent. Both libraries use the same standalone fill generator here. Groove lanes, pins, slot mutes and the percussion layer apply to groove sections. A transition takes over the preceding groove’s automatic exit fill. **Ending** adds a separate final bar for **One hit** or **Big finish**. Choose **None** to stop at the last section boundary.
 

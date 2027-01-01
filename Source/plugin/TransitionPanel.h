@@ -100,6 +100,8 @@ public:
         lock.setBounds (bottom.removeFromLeft (available * 13 / 100));
         bottom.removeFromLeft (gap);
         crash.setBounds (bottom.removeFromLeft (available * 22 / 100));
+        crash.set (crash.on, crash.getWidth() < 220 ? "Crash" : "Crash on landing");
+        crash.setTitle ("Crash on landing");
         bottom.removeFromLeft (gap);
         preview.setBounds (bottom);
         for (auto* action : { &style, &regenerate, &lock, &crash, &preview })

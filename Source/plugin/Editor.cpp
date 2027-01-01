@@ -991,15 +991,24 @@ struct DrmrEditor::Page : juce::Component
             };
             done.onTap = [this] { o.showSong (false); };
             quick.onPick = [this] (int i) { setLength (quickBars[i] * 24); };
-            bars.onStep = [this] (int d) { if (has()) setLength (part().units() + d * 24); };
-            beats.onStep = [this] (int d) { if (has()) setLength (part().units() + d * timeline.snap()); };
+            bars.onStep = [this] (int d)
+            {
+                if (has() && part().bars + d >= 0) setLength (part().units() + d * 24);
+            };
+            beats.onStep = [this] (int d) { if (has()) setLength (part().units() + d * timeline.stepUnits()); };
             lead.onPick = [this] (int i) { if (has()) change ([this, i] (Song& s) { s.sections[(size_t) sel].lead = (Lead) i; }); };
             ending.onPick = [this] (int i) { change ([i] (Song& s) { s.ending = (Ending) i; }); };
             start.onStep = [this] (int d) { change ([d] (Song& s) { s.startBar = juce::jlimit (1, 999, s.startBar + d); }); };
             earlier.onTap = [this] { if (sel > 0) move (sel, sel - 1); }; later.onTap = [this] { if (sel + 1 < size()) move (sel, sel + 2); };
             copy.onTap = [this] { if (has()) insert (part()); };
             remove.onTap = [this] { if (has()) { change ([this] (Song& s) { s.sections.erase (s.sections.begin() + sel); }); sel = juce::jlimit (0, juce::jmax (0, size() - 1), sel); refresh(); } };
-            suggest.onTap = [this] { change ([this] (Song& s) { const int b = s.startBar; s = suggestSong (o.p.allSlots()); s.startBar = b; }); sel = 0; refresh(); };
+            suggest.onTap = [this]
+            {
+                change ([this] (Song& s) { const int b = s.startBar; s = suggestSong (o.p.allSlots()); s.startBar = b; });
+                sel = 0;
+                refresh();
+                timeline.showAll();
+            };
             clear.onTap = [this] { if (size() > 0) change ([] (Song& s) { s.sections.clear(); }); sel = 0; refresh(); };
             undo.onTap = [this] { o.p.undoSong(); sel = juce::jlimit (0, juce::jmax (0, size() - 1), sel); refresh(); };
             follow.onTap = [this] { o.p.player.songOn = ! o.p.player.songOn; o.p.globalsChanged(); refresh(); };
@@ -1012,7 +1021,7 @@ struct DrmrEditor::Page : juce::Component
         const drm::Section& part() const { return song().sections[(size_t) sel]; }
         void setLength (int units)
         {
-            units = juce::jlimit (timeline.snap(), 24 * Song::kMaxBars, units);
+            units = juce::jlimit (timeline.stepUnits(), 24 * Song::kMaxBars, units);
             if (! has() || units == part().units()) return;
             shapePanel.edit ([units] (drm::Section& x)
             {
@@ -1104,8 +1113,7 @@ struct DrmrEditor::Page : juce::Component
                 bars.set (String (x.bars));
                 beats.title = meter >= 6 ? "Eighths" : "Beats";
                 beats.setTitle (beats.title);
-                const float n = (float) x.tailUnits / (float) timeline.snap();
-                beats.set (String (n, std::floor (n) == n ? 0 : 2));
+                beats.set (timeline.beatCount (x.tailUnits));
                 lead.set ((int) x.lead);
                 const String was = lead.title; const String into = sel + 1 < size() ? "Into the next part" : "Into the ending"; lead.title = x.lead == Lead::Auto ? into + " (auto: " + leadName (resolveLead (song(), sel, o.p.allSlots())) + ")" : into; if (was != lead.title) lead.repaint();
             }
@@ -1607,7 +1615,13 @@ struct DrmrEditor::Page : juce::Component
         if (on) { showMap (false); showSetups (false); showPerc (false); showLanes (false); }
         songPage.setVisible (on); songBtn.set (on); barsPick.setVisible (! on);
         if (! on) songPage.closeShape();
-        if (on) { songPage.sel = juce::jmax (0, songPage.size() - 1); songPage.refresh(); songPage.toFront (false); }
+        if (on)
+        {
+            songPage.sel = juce::jmax (0, songPage.size() - 1);
+            songPage.refresh();
+            songPage.timeline.showAll();
+            songPage.toFront (false);
+        }
         syncUiPage();
         repaint();
     }

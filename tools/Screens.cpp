@@ -129,7 +129,16 @@ int main (int argc, char** argv)
         return 1;
     }
     p.editKit ([&] (drm::Kit& k) { k = mappedKit; });
-    tap ("Song"); p.player.songOn = true; host.ppq = 4 * 25; run (1.0); shot ("song", 1194, 834); shot ("song_strip", 1194, 420); shot ("song_portrait", 834, 1194);
+    // Reset balance posts a notification for 75 editor ticks at 30 Hz.
+    // Pump real UI time here, independently of the simulated host transport.
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (3200);
+    tap ("Song");
+    p.player.songOn = true;
+    host.ppq = 4 * 25;
+    ed->setSize (1194, 834);
+    run (1.0);
+    tap ("Fit");
+    shot ("song", 1194, 834); shot ("song_strip", 1194, 420); shot ("song_portrait", 834, 1194);
     // section shaping overlay, opened with the Shape button
     auto visible = [&] (auto&& self, juce::Component& root, const juce::String& title) -> juce::Component*
     {
@@ -183,6 +192,21 @@ int main (int argc, char** argv)
     drag (midpoint, midpoint - oneBar);
     if (p.song().sections[0].units() != 72) { std::fprintf (stderr, "Timeline boundary did not move\n"); return 1; }
     drag (midpoint - oneBar, midpoint);
+    auto* beats = visible (visible, page, "Beats");
+    if (! beats) { std::fprintf (stderr, "Missing Beats control\n"); return 1; }
+    auto tapBeat = [&] (bool increase)
+    {
+        const auto src = juce::Desktop::getInstance().getMainMouseSource();
+        const auto now = juce::Time::getCurrentTime();
+        const juce::Point<float> at { increase ? beats->getWidth() - 20.0f : 20.0f, beats->getHeight() - 15.0f };
+        juce::MouseEvent e (src, at, juce::ModifierKeys::leftButtonModifier, 1, 0, 0, 0, 0, beats, beats, now, at, now, 1, false);
+        beats->mouseDown (e);
+        beats->mouseUp (e);
+    };
+    tapBeat (true);
+    if (p.song().startBeat (1) != 16.5) { std::fprintf (stderr, "Beats + did not add an eighth note\n"); return 1; }
+    tapBeat (false);
+    if (p.song().startBeat (1) != 16.0) { std::fprintf (stderr, "Beats - did not restore the chorus\n"); return 1; }
     tap ("+ Fill only");
     run (0.1);
     const auto& parts = p.song().sections;

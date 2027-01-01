@@ -15,11 +15,16 @@ public:
         plus.setTitle ("Zoom in");
         minus.onTap = [this] { zoom (0.5f, focus()); };
         plus.onTap = [this] { zoom (2.0f, focus()); };
-        fit.onTap = [this] { scale = fitScale(); scroll (0); };
+        fit.onTap = [this] { showAll(); };
     }
 
     std::function<void (int)> select, seek;
     std::function<void (int, int)> reorder, resizeSection;
+    void showAll()
+    {
+        if (lane.getWidth() > 0) scale = fitScale();
+        scroll (0);
+    }
     int snap() const
     {
         switch (proc.gridMeter())
@@ -30,6 +35,13 @@ public:
             default: return 6;
         }
     }
+    int stepUnits() const { return proc.gridMeter() >= 6 ? snap() : snap() / 2; }
+    String beatCount (int units) const
+    {
+        const int step = snap();
+        const int decimals = units % step == 0 ? 0 : (2 * units) % step == 0 ? 1 : 2;
+        return String ((float) units / (float) step, decimals);
+    }
     String duration (int units) const
     {
         const int n = units / 24;
@@ -37,10 +49,9 @@ public:
         if (units % 24)
         {
             if (n) label += " + ";
-            const float beats = (float) (units % 24) / (float) snap();
-            label += String (beats, beats == std::floor (beats) ? 0 : 2);
+            label += beatCount (units % 24);
             label += proc.gridMeter() >= 6 ? " eighth" : " beat";
-            if (beats != 1) label += "s";
+            if (units % 24 != snap()) label += "s";
         }
         return label;
     }
@@ -185,18 +196,32 @@ private:
                 g.setColour (ink.withAlpha (0.5f));
                 for (float px = hit + 4; px < right; px += 6)
                     g.fillRect (px, bottom - h, 2.0f, h);
-                if (hit - left > 62)
-                    write (g, "Silence", { left + 7, top, hit - left - 12, 24 }, body (14), muted);
-                if (right - hit >= 22)
+                if (right - hit >= 28)
+                {
+                    if (hit - left > 62)
+                        write (g, "Silence", { left + 7, top, hit - left - 12, 24 }, body (14), muted);
                     write (g, "Fill", { hit, top, right - hit, 24 }, bold (14), ink, juce::Justification::centred);
+                }
+                else if (right - left >= 28)
+                {
+                    auto tag = block.withHeight (24);
+                    g.setColour (deep);
+                    g.fillRect (tag);
+                    write (g, "Fill", tag, bold (14), lilac, juce::Justification::centred);
+                }
             }
         }
-        if (! fill && block.getWidth() >= 38)
+        if (! fill && block.getWidth() >= 30)
         {
             const auto& slot = proc.slot (section.slot);
-            auto label = block.reduced (9, 5).getIntersection (lane);
-            write (g, quiet ? String ("Silence") : String::fromUTF8 (slot.name.c_str()), label.removeFromTop (22), bold (17), text);
-            if (label.getHeight() > 26) write (g, duration (units), label.removeFromTop (20), body (14), lilac);
+            const bool narrow = block.getWidth() < 74;
+            auto label = block.reduced (narrow ? 3.0f : 9.0f, 5).getIntersection (lane);
+            const auto name = quiet ? String ("Silence") : String::fromUTF8 (slot.name.c_str());
+            g.setColour (text);
+            g.setFont (bold (narrow ? 14.0f : 17.0f));
+            g.drawFittedText (name, label.removeFromTop (narrow ? 40 : 22).toNearestInt(), juce::Justification::topLeft, narrow ? 2 : 1, 0.73f);
+            if (label.getHeight() > 26 && label.getWidth() >= 36)
+                write (g, duration (units), label.removeFromTop (20), body (14), lilac);
             if (! quiet)
             {
                 const float energy = juce::jlimit (0.08f, 1.0f, slot.intensity + (float) section.energy * 0.01f);
@@ -256,13 +281,13 @@ private:
                 g.fillRoundedRectangle (px - 5, 18, 10, 8, 2);
             }
         }
-        if (dragging && mode != pan && valid (source))
+        if (dragging && (trimming || (mode == reorderBody && target >= 0 && target <= count())) && valid (source))
         {
             g.setColour (amber);
             if (! trimming) g.fillRect (x (start (target)) - 2, lane.getY(), 4.0f, lane.getHeight());
             const auto tag = Rectangle<float> (154, 26).withCentre ({ juce::jlimit (82.0f, (float) getWidth() - 82, pointer), 14 });
             g.fillRoundedRectangle (tag, 5);
-            write (g, trimming ? duration (draft) : "Move to gap " + String (target + 1), tag, bold (14), ink, juce::Justification::centred);
+            write (g, trimming ? duration (draft) : "Move to position " + String (target > source ? target : target + 1), tag, bold (14), ink, juce::Justification::centred);
         }
     }
     int edge (juce::Point<float> point) const
@@ -283,6 +308,8 @@ private:
     }
     void mouseDown (const juce::MouseEvent& e) override
     {
+        mode = idle;
+        target = -1;
         dragging = false;
         origin = offset;
         if (track.contains (e.position))
@@ -340,17 +367,20 @@ private:
     void mouseUp (const juce::MouseEvent&) override
     {
         const auto action = mode;
+        const bool moved = dragging;
+        dragging = false;
         mode = idle;
         if (action != idle && action != pan && valid (source))
         {
-            if (dragging && action == reorderBody && target <= count()) reorder (source, target);
+            if (moved && action == reorderBody && target >= 0 && target <= count()) reorder (source, target);
             else
             {
                 select (source);
-                if (dragging && draft != original) resizeSection (source, draft);
-                if (! dragging) seek (source);
+                if (moved && action == resizeEdge && draft != original) resizeSection (source, draft);
+                if (! moved) seek (source);
             }
         }
+        source = target = -1;
         scroll (offset);
     }
     void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override
