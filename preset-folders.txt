@@ -1,0 +1,6 @@
+Containers/Data/PluginKitPlugin/12AB094B-DA68-44CB-BE35-1C7F4D1A90E2/Library/DRMR/Favorites
+Containers/Data/PluginKitPlugin/12AB094B-DA68-44CB-BE35-1C7F4D1A90E2/Library/DRMR/Kit Maps
+Containers/Data/PluginKitPlugin/12AB094B-DA68-44CB-BE35-1C7F4D1A90E2/Library/DRMR/Presets
+Containers/Data/Application/E963A0BC-C510-48FF-94EF-12B8AB5018DA/Library/DRMR/Favorites
+Containers/Data/Application/E963A0BC-C510-48FF-94EF-12B8AB5018DA/Library/DRMR/Kit Maps
+Containers/Data/Application/E963A0BC-C510-48FF-94EF-12B8AB5018DA/Library/DRMR/Presets

@@ -1,0 +1,20 @@
+SIMHOST components found: 1
+SIMHOST loaded: DRMR, MIDI outputs: (
+    "MIDI Out"
+)
+SIMHOST param id=on name=Drummer On
+SIMHOST param id=slot name=Slot
+SIMHOST param id=fill name=Fill Now
+SIMHOST params fill=yes slot=yes, midi input block=yes
+SIMHOST fill parameter -> on
+SIMHOST fill parameter -> off
+SIMHOST tempo -> 90 bpm
+SIMHOST slot-key note on (51)
+SIMHOST slot-key note off (51)
+SIMHOST transport stopped, draining
+SIMHOST rendered at 44100 Hz to beat 28.0, status 0, note-ons 110, note-offs 110, quiet 11, loud 32, fill=1 tempo-change=1 slot-key=1
+SIMHOST saved state: yes (6 keys)
+SIMHOST slot parameter changed 0.05 -> 1.00 for the round-trip
+SIMHOST slot parameter after restore: 0.0526 (was 0.0526)
+SIMHOST state round-trip: equal (6 keys saved, 6 restored)
+SIMHOST PASS
