@@ -14,9 +14,10 @@ public:
     void beginSegment (bool controllerStop);
     void render (juce::AudioBuffer<float>&, int start, int count);
 private:
-    struct Ring { int voice = -1, pos = 0, delay = 0; float gain = 0, fade = 1; bool choked = false; };
+    struct Ring { int voice = -1, pos = 0, delay = 0; float gain = 0, fade = 1; int chokeAt = -1; };
     std::array<std::vector<float>, drm::NumVoices> sounds;
     std::array<Ring, 40> rings;
     int nextRing = 0;
+    float chokeGain = 1;
     std::atomic<bool> choke { false };
 };

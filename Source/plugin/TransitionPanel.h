@@ -1,6 +1,7 @@
 #pragma once
 #include "Widgets.h"
 #include "../engine/Types.h"
+#include "../engine/TransitionFill.h"
 
 class TransitionPanel : public juce::Component
 {
@@ -62,8 +63,8 @@ public:
         fill.update (duration (sounding), sounding > step, sounding < 24);
         intensity.update (juce::String (s.fillIntensity) + "%", s.fillIntensity > 0, s.fillIntensity < 100);
         complexity.update (juce::String (s.fillComplexity) + "%", s.fillComplexity > 0, s.fillComplexity < 100);
-        styleIndex = std::clamp (s.fillStyle, 0, 18);
-        style.set (false, styles[styleIndex]);
+        styleIndex = std::clamp (s.fillStyle, 0, drm::kFillStyles);
+        style.set (false, drm::fillStyleName (styleIndex));
         regenerate.setEnabled (! s.fillLocked);
         lock.set (s.fillLocked, s.fillLocked ? "Locked" : "Lock");
         crash.set (s.landingCrash);
@@ -173,10 +174,10 @@ private:
     void chooseStyle()
     {
         juce::PopupMenu menu;
-        for (int i = 0; i < 19; ++i)
+        for (int i = 0; i <= drm::kFillStyles; ++i)
         {
             if (i == 10) menu.addColumnBreak();
-            menu.addItem (i + 1, styles[i], true, i == styleIndex);
+            menu.addItem (i + 1, drm::fillStyleName (i), true, i == styleIndex);
         }
         menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&style).withParentComponent (getTopLevelComponent()),
             [safe = juce::Component::SafePointer<TransitionPanel> (this)] (int id)
@@ -186,11 +187,6 @@ private:
             });
     }
 
-    static constexpr const char* styles[] = {
-        "Auto", "Single pickup", "Double pickup", "Snare to toms", "Descending", "Ascending",
-        "Alternating", "Flams", "Drags", "Doubles", "Triplets", "Sextuplets", "Kick combo",
-        "Snare build", "Cymbal accent", "Stop time", "Double kick", "Open hat", "Break"
-    };
     int step = 3, styleIndex = 0;
     bool compound = false;
     Stepper silence { "Silence" }, fill { "Fill length" }, intensity { "Intensity" }, complexity { "Complexity" };

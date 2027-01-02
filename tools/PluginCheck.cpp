@@ -11,7 +11,7 @@ static void spin (int ms = 60) { juce::MessageManager::getInstance()->runDispatc
 int main()
 {
     juce::ScopedJuceInitialiser_GUI gui;
-    auto folder = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("DRMR"); folder.deleteRecursively();
+    const auto folder = PresetFolder::useTemporaryStorageForTests();
     std::unique_ptr<juce::AudioProcessor> base (createPluginFilter()); auto& p = static_cast<DrmrProcessor&> (*base);
     p.setRateAndBufferSizeDetails (48000, 512); p.prepareToPlay (48000, 512);
     CHECK (p.setups.usable() && p.kitPresets.usable());
@@ -49,7 +49,7 @@ int main()
     std::thread ([&] { p.setStateInformation (saved.getData(), (int) saved.getSize()); juce::MemoryBlock again; p.getStateInformation (again); CHECK (again == saved); }).join();
     spin(); CHECK (p.slot (3).pattern == 21 && p.setupName == odd);
 
-    { juce::MemoryBlock b; p.getStateInformation (b); auto t = juce::ValueTree::readFromData (b.getData(), b.getSize()); CHECK (t.hasType ("DRMR") && (int) t.getProperty ("version") == 6); }
+    { juce::MemoryBlock b; p.getStateInformation (b); auto t = juce::ValueTree::readFromData (b.getData(), b.getSize()); CHECK (t.hasType ("DRMR") && (int) t.getProperty ("version") == 7); }
     p.player.preview = true; p.panic(); CHECK (! p.player.preview);
     p.setUiPage (2); p.setFavTab (true); { juce::MemoryBlock b; p.getStateInformation (b); auto t = juce::ValueTree::readFromData (b.getData(), b.getSize()); CHECK ((int) t.getProperty ("uiPage") == 2 && (bool) t.getProperty ("favTab")); }
     p.setUiPage (0); p.setFavTab (false);
@@ -66,6 +66,46 @@ int main()
         const juce::Point<float> at ((float) c.getWidth() * fx, (float) c.getHeight() * fy); auto src = juce::Desktop::getInstance().getMainMouseSource(); const auto now = juce::Time::getCurrentTime();
         juce::MouseEvent e (src, at, juce::ModifierKeys::leftButtonModifier, 1, 0, 0, 0, 0, &c, &c, now, at, now, 1, false); c.mouseDown (e); c.mouseUp (e); spin (30);
     };
+    // Verify the live editor choices and their processor bindings.
+    const int oldBars = p.dragBars, oldFill = p.current().fillEvery;
+    int matches = 0;
+    for (auto* child : page.getChildren())
+        if (auto* choice = dynamic_cast<ui::Choice*> (child); choice && choice->isVisible())
+        {
+            if (choice->items.joinIntoString (",") == "1,2,4,8")
+            {
+                ++matches;
+                for (int i = 0; i < 4; ++i) { choice->onPick (i); CHECK (p.dragBars == (1 << i)); }
+            }
+            if (choice->title == "Fill every (bars)")
+            {
+                ++matches;
+                CHECK (choice->items.joinIntoString (",") == "Off,1,2,4,8");
+                for (int i = 0; i < 5; ++i)
+                {
+                    choice->onPick (i);
+                    CHECK (p.current().fillEvery == (i == 0 ? 0 : 1 << (i - 1)) && choice->index == i);
+                }
+            }
+        }
+    CHECK (matches == 2);
+    p.dragBars = oldBars;
+    p.edit ([oldFill] (Slot& x) { x.fillEvery = oldFill; });
+    const auto target = p.current();
+    const auto previous = p.slot (1);
+    button ("Drummer to all");
+    CHECK (p.slot (1).genre == previous.genre && p.slot (1).drummer == previous.drummer);
+    button ("Cancel");
+    CHECK (p.slot (1).genre == previous.genre && p.slot (1).drummer == previous.drummer);
+    button ("Drummer to all");
+    button ("Apply to all slots");
+    for (int i = 0; i < kNumSlots; ++i)
+        CHECK (p.slot (i).genre == target.genre && p.slot (i).drummer == target.drummer);
+    CHECK (p.slot (1).pattern == previous.pattern && p.slot (1).name == previous.name);
+    CHECK (p.current().take == target.take);
+    CHECK (p.loadSetup (odd, false));
+    ++p.stateVersion;
+    spin();
     button ("Kit map");
     auto* map = find (page, [] (juce::Component& x) { return x.getTitle() == "Kit map" && x.getNumChildComponents() > 5; }); CHECK (map != nullptr);
     if (map != nullptr)
@@ -74,6 +114,15 @@ int main()
         CHECK (p.kit().extras[0].name == "Trash Can" && p.kit().extras[0].on && p.kit().extras[0].role == 0);
         touch (*map, 0.45f, 0.17f); CHECK (p.kit().extras[0].role > 0);                       // the list of jobs opened by itself
         touch (*map, 0.585f, 0.40f); CHECK (p.kit().extras[0].note >= 0);                       // then a pad
+        const int pad = p.kit().extras[0].note;
+        button ("Choose part");
+        touch (*map, .64f, .75f);
+        CHECK (p.kit().extras[0].role == PercTime && p.kit().extras[0].note == pad);
+        ed->setSize (1194, 420);
+        button ("Choose part");
+        touch (*map, .61f, .71f);
+        CHECK (p.kit().extras[0].role == PercTime);
+        ed->setSize (1180, 800);
         touch (*map, 0.355f, 0.16f); CHECK (! p.kit().extras[0].on); touch (*map, 0.355f, 0.16f); CHECK (p.kit().extras[0].on);
         touch (*map, 0.24f, 0.26f); type ("Shaker"); button ("Save"); CHECK (p.kit().extras[1].role == guessRole ("shaker"));
         touch (*map, 0.10f, 0.26f); const int before = p.kit().notes[1]; touch (*map, 0.585f, 0.30f); CHECK (p.kit().notes[1] != before && p.kit().notes[0] == 36);
@@ -153,7 +202,7 @@ int main()
     // ---- playing: a new tempo re-renders, and the MIDI file matches the kit
     const auto f = p.writeMidi (p.selectedSlot(), 4); CHECK (f.getSize() > 200 && f.getFileName().endsWith (".mid"));
     ed.reset();
-    folder.deleteRecursively();
+
     std::printf (failures ? "%d failures\n" : "plugin check: all good\n", failures);
     return failures != 0;
 }

@@ -1,5 +1,6 @@
 #include "Ensemble.h"
 #include "Rng.h"
+#include "NativeMeter.h"
 
 #include <algorithm>
 #include <cmath>
@@ -100,16 +101,6 @@ bool primaryIn (const std::vector<Note>& primary, double from, double to)
     return false;
 }
 
-// True when `p` already has a primary strike on the same drum at the same moment. The
-// primary wins: the layer yields, so the main drummer's notes are never changed.
-bool primaryOwns (const std::vector<Note>& primary, const Note& n)
-{
-    auto it = std::lower_bound (primary.begin(), primary.end(), n.beat - kSameMoment,
-                                [] (const Note& x, double b) { return x.beat < b; });
-    for (; it != primary.end() && it->beat <= n.beat + kSameMoment; ++it)
-        if (it->voice == n.voice && std::abs (it->beat - n.beat) <= kSameMoment) return true;
-    return false;
-}
 } // namespace
 
 const char* playerName (int player)
@@ -151,7 +142,11 @@ void addLayer (Performance& p, const Slot& slot, const LayerPlan& at)
                           (uint32_t) std::max (0, at.occasion) * 7u + 3u);
     const float gain = lerpOf (0.62f, 1.25f, std::clamp (pl.intensity, 0.0f, 1.0f));
     const float keep = std::clamp (pl.density, 0.0f, 1.0f);
-    const int perBar = 16, total = bars * perBar;
+    // Keep each player's accents on the native grid. Start each written bar
+    // afresh so a compound bar never steals the next bar's opening stroke.
+    const int perBar = native::isNative (slot) ? native::kSteps : 16;
+    const double step = 4.0 / perBar;
+    const int total = bars * perBar;
     // answer mode answers every four bars - the last bar of each group of four - and always
     // the passage's own last bar, so a short passage still gets its answer.
     const auto isAnswerBar = [bars] (int b) { return (b + 1) % 4 == 0 || b == bars - 1; };
@@ -160,13 +155,14 @@ void addLayer (Performance& p, const Slot& slot, const LayerPlan& at)
     for (int i = 0; i < total; ++i)
     {
         const Strike* st = table;
-        const char ch = lane[(size_t) (i % laneLen)];
+        const int bar = i / perBar;
+        const int written = (i % perBar) * 16 / perBar;
+        const char ch = lane[(size_t) ((bar * 16 + written) % laneLen)];
         while (st->ch != 0 && st->ch != ch) ++st;
         if (st->ch == 0) continue;
 
-        const int bar = i / perBar;
         const double base = (double) bar * 4.0;
-        double beat = base + (double) (i % perBar) * 0.25;
+        double beat = base + (double) (i % perBar) * step;
         // During the main drummer's fill the second percussionist lays out; their ears are on
         // it. fillFrom counts from the bar's own downbeat, so it is compared with the
         // bar-local beat, never with the absolute one.
@@ -183,16 +179,16 @@ void addLayer (Performance& p, const Slot& slot, const LayerPlan& at)
         if (((slot.mutes >> pieceOf (st->voice)) & 1) != 0) continue;
 
         // leave space / answer: duck out of the way of the primary's loud attacks. A stroke
-        // that would land on one is not simply dropped: it looks for the nearest free 16th
+        // that would land on one is not simply dropped: it looks for the nearest free step
         // inside the same bar and lands there as a soft offbeat ornament, so even a
         // four-on-the-floor groove never hushes the layer completely. If there is no free
-        // 16th - or the fill or the stop leaves no room - the stroke yields. Solo listens
+        // step - or the fill or the stop leaves no room - the stroke yields. Solo listens
         // too: the soloed layer is exactly the layer the mix heard.
         float soft = 1.0f;
         if (pl.mode != 0 && loudAttackNear (p.notes, beat))
         {
             bool placed = false;
-            for (const double nudge : { 0.25, -0.25, 0.5 })
+            for (const double nudge : { step, -step, step * 2 })
             {
                 const double cand = beat + nudge;
                 if (cand - base < -1.0e-6 || cand - base >= 4.0 - 1.0e-6) continue;
@@ -207,7 +203,7 @@ void addLayer (Performance& p, const Slot& slot, const LayerPlan& at)
             if (! placed) continue;
         }
         // in answer mode the answer bars are played only where the primary is sparse
-        if (pl.mode == 2 && isAnswerBar (bar) && primaryIn (p.notes, beat - 0.25, beat + 0.5)) continue;
+        if (pl.mode == 2 && isAnswerBar (bar) && primaryIn (p.notes, beat - step, beat + step * 2)) continue;
 
         Note n;
         n.beat = beat;
@@ -220,7 +216,7 @@ void addLayer (Performance& p, const Slot& slot, const LayerPlan& at)
     }
 
     // answer: in the gaps of each answer bar, play something that fits - one strike per empty
-    // half beat, chosen from this player's own hands. Solo keeps it listening, like the rest.
+    // pair of steps, chosen from this player's own hands. Solo keeps it listening, like the rest.
     if (pl.mode == 2)
     {
         for (int bar = 0; bar < bars; ++bar)
@@ -228,14 +224,14 @@ void addLayer (Performance& p, const Slot& slot, const LayerPlan& at)
             if (! isAnswerBar (bar)) continue;
             const float fillFrom = at.fillFrom != nullptr ? (*at.fillFrom)[(size_t) std::min (bar, Song::kMaxBars - 1)] : 99.0f;
             const bool stopBar = at.stopHalf && bar == bars - 1;
-            const int windows = 8;                                 // half beats in the bar
+            const int windows = perBar / 2;
             for (int w = 0; w < windows; ++w)
             {
-                const double local = w * 0.5;                      // bar-local, like fillFrom
+                const double local = w * step * 2;
                 if (local >= (double) fillFrom - 1.0e-6) continue; // the fill keeps the floor
                 if (stopBar && local > 2.01) continue;
                 const double from = (double) bar * 4.0 + local;
-                if (primaryIn (p.notes, from, from + 0.5)) continue;
+                if (primaryIn (p.notes, from, from + step * 2)) continue;
                 if (loudAttackNear (p.notes, from)) continue;
                 const uint32_t wick = (uint32_t) (bar * 8 + w);
                 if (dice (seed, 4u, wick) < 0.30f) continue;
@@ -247,7 +243,7 @@ void addLayer (Performance& p, const Slot& slot, const LayerPlan& at)
                 n.beat = from;
                 if (dice (seed, 6u, wick) < 0.5f)                  // answer off the beat half the time
                 {
-                    const double cand = from + 0.25;
+                    const double cand = from + step;
                     if (cand - (double) bar * 4.0 < (double) fillFrom - 1.0e-6
                         && (! stopBar || cand - (double) bar * 4.0 <= 2.01))
                         n.beat = cand;
@@ -265,12 +261,11 @@ void addLayer (Performance& p, const Slot& slot, const LayerPlan& at)
     if (add.empty()) return;
     std::stable_sort (add.begin(), add.end(), [] (const Note& a, const Note& b) { return a.beat < b.beat; });
 
-    // Yield to the primary on the same drum at the same moment, and don't hit the layer's
-    // own drum twice at once either (the louder stroke wins).
     std::vector<Note> clean;
     for (const auto& n : add)
     {
-        if (primaryOwns (p.notes, n)) continue;
+        // A layer strike may reach a distinct mapped drum even if its
+        // fallback voice matches the primary. Only merge within the layer.
         bool merged = false;
         for (size_t i = clean.size(); i-- > 0 && n.beat - clean[i].beat < kSameMoment;)
             if (clean[i].voice == n.voice)

@@ -1,4 +1,5 @@
 #include "Performer.h"
+#include "TransitionFill.h"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -46,15 +47,7 @@ void checkFill()
     s.layer.enabled = true;
     s.ownKick = true;
     s.kickSteps.fill (3);
-    s.lanes[0].pinned = true;
-    s.lanes[0].pinLength = 1;
-    s.lanes[0].frozen.push_back ({ 0, 23, Kick, 88 });
-    s.lanes[PieceHats].steps[12].velocity = 123;
-    for (bool session : { false, true })
-    {
-        s.session = session;
-        check (same (baseline, run()), "pickup is independent of groove, pins, layer and manual steps");
-    }
+    check (same (baseline, run()), "pickup is independent of groove, layer and manual steps");
     sec.fillLocked = true;
     check (same (baseline, run()) && same (run(), run()), "locking keeps the written take");
     sec.fillLocked = false;
@@ -71,8 +64,9 @@ void checkFill()
 
     sec.fillComplexity = 55;
     std::set<std::vector<std::pair<double, int>>> styles;
-    for (int style = 0; style <= 18; ++style)
+    for (int style = 0; style <= kFillStyles; ++style)
     {
+        check (fillStyleName (style) && *fillStyleName (style), "every transition style has a name");
         sec.fillStyle = style;
         for (int units = 1; units <= 24; ++units)
         {
@@ -94,19 +88,16 @@ void checkFill()
                        "flams use real-time grace spacing");
         }
     }
-    check (styles.size() == 18, "all named styles have distinct sticking or timing");
+    check (styles.size() == kFillStyles, "all named styles have distinct sticking or timing");
 }
 
-void checkSong (bool session)
+void checkSong (int meter)
 {
     std::array<Slot, kNumSlots> slots {};
     auto& s = slots[0];
-    s.session = session;
+    s.meter = meter;
     s.fillEvery = 1;
     s.layer.enabled = true;
-    s.lanes[0].pinned = true;
-    s.lanes[0].pinLength = 4;
-    s.lanes[0].frozen = { { 0, -35, Kick, 110 }, { 3.49, 35, Kick, 100 } };
     Song song;
     song.ending = Ending::None;
     Section groove, rest, fill;
@@ -167,7 +158,6 @@ void checkSong (bool session)
 int main()
 {
     checkFill();
-    checkSong (false);
-    checkSong (true);
+    for (int meter : { 4, 3, 6, 12 }) checkSong (meter);
     return 0;
 }

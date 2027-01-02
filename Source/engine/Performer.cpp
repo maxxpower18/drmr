@@ -1,9 +1,6 @@
 #include "Performer.h"
-#include "Sessions.h"
-#include "Player.h"
 #include "Ensemble.h"
 #include "NativeMeter.h"
-#include "LaneEdits.h"
 #include "Rng.h"
 #include "TransitionFill.h"
 
@@ -559,17 +556,25 @@ struct FillPlan { const FillDef* def = nullptr; const native::Fill* nat = nullpt
 
 float gaussOf (uint32_t h) { Rng r (h); return r.gauss(); }
 
+int partOf (int piece)
+{
+    if (piece == PieceKick) return Slot::PartKick;
+    if (piece == PieceSnare) return Slot::PartSnare;
+    if (piece == PieceHats || piece == PieceCymbals) return Slot::PartHands;
+    return Slot::PartToms;
+}
+
 class Playing
 {
 public:
     // occasion: the second chorus is the same groove, played again by a human
     Playing (const Slot& slot, double tempo, int occasion = 0) : s (slot), D (genre (slot.genre).drummers[(size_t) slot.drummer]),
         isNative (native::isNative (slot)),
-        L (isNative ? native::groove12 (slot) : groove (slot)), who (mix (0xBEA7u, (uint32_t) slot.genre * 31u + (uint32_t) slot.drummer)),
+        L (groove (slot)), who (mix (0xBEA7u, (uint32_t) slot.genre * 31u + (uint32_t) slot.drummer)),
         machine (D.machine), bpm (tempo > 20 ? tempo : 120.0), fillPower (slot.fillIntensity)
     {
         for (int i = 0; i < Slot::NumParts; ++i) { part[i] = seedFor (slot, slot.take[(size_t) i]); live[i] = occasion > 0 ? mix (part[i], 7000u + (uint32_t) occasion) : part[i]; }
-        for (int i = 0; i < 8; ++i) layFlow (i);
+        for (int i = 0; i < (int) flows.size(); ++i) layFlow (i);
         n = L.perBar;
         noHand = blank (L.c) && blank (L.t);
         noSnare = blank (L.s);
@@ -641,11 +646,18 @@ public:
         // the player's own kick / snare
         for (int i = 0; i < 16; ++i)
         {
-            const size_t at = (size_t) ((b % s.seqBars) * 16 + i);
+            const size_t at = (size_t) ((b % std::clamp (s.seqBars, 1, 2)) * 16 + i);
             static const char kk[] = ".oxX", ss[] = ".gxX";
-            if (s.ownKick && s.kickSteps[at] > 0) { emit (out, 'k', kk[s.kickSteps[at] & 3], i * 0.25); out.back().userWritten = true; }
-            if (s.ownSnare && s.snareSteps[at] > 0 && i * 0.25 < fillFrom - 1.0e-6)
-            { emit (out, 's', ss[s.snareSteps[at] & 3], i * 0.25); out.back().userWritten = true; }
+            if (s.ownKick && (s.kickSteps[at] & 3) > 0)
+            {
+                emit (out, 'k', kk[s.kickSteps[at] & 3], i * 0.25);
+                out.back().userWritten = true;
+            }
+            if (s.ownSnare && (s.snareSteps[at] & 3) > 0 && i * 0.25 < fillFrom - 1.0e-6)
+            {
+                emit (out, 's', ss[s.snareSteps[at] & 3], i * 0.25);
+                out.back().userWritten = true;
+            }
         }
         steadyParts (out);
         out.erase (std::remove_if (out.begin(), out.end(), [this] (const Hit& h) { return (s.mutes >> pieceOf (h.voice)) & 1; }), out.end());
@@ -671,17 +683,27 @@ public:
             const int piece = pieceOf (h.voice);
             const bool pulse = h.voice >= PulseBeat;
             const int limb = piece == PieceKick ? 0 : (piece == PieceSnare || piece == PieceToms ? 1 : 2);
+            const int owner = partOf (piece);
             const double now = b * 4.0 + h.beat;
             const int step = (int) std::lround (h.beat * 24.0);
-            const double pos = h.beat - std::floor (h.beat + 1.0e-6);
+            const double pulseAt = isNative ? h.beat * (s.meter == 3 ? 0.75 : s.meter == 6 ? 0.5 : 1.0) : h.beat;
+            const double pos = pulseAt - std::floor (pulseAt + 1.0e-6);
             const bool onBeat = pos < 0.05, on8 = std::abs (pos - 0.5) < 0.05;
             float v = h.level;
 
             // ---- loudness
             if (piece == PieceHats || h.voice == Ride)
             {
-                if (h.voice != HatPedal && ! h.accent) v *= 1.0f + (leanOf (D.accent, h.beat) - 1.0f) * (s.character ? 1.45f : 1.0f);
+                if (h.voice != HatPedal && ! h.accent) v *= 1.0f + (leanOf (D.accent, pulseAt) - 1.0f) * (s.character ? 1.45f : 1.0f);
                 v *= D.hat;
+                // Let the cymbal answer the backbeat. A short lift at the end
+                // of a pair resolves into a quieter unaccented upstroke.
+                if (! machine && ! h.accent && h.voice != HatPedal && ! h.fill)
+                {
+                    const float response = (b % 2 == 1 ? 0.06f : -0.03f) * settle;
+                    if (h.beat >= 3.0) v *= 1.0f + response;
+                    if (! onBeat && ! on8) v *= 1.0f - 0.05f * settle;
+                }
                 const double gap = h.beat - lastHand;
                 if (gap < 0.27 && gap > 0.01) v *= 0.95f;
                 for (size_t j = at < 4 ? 0 : at - 4; j < std::min (hits.size(), at + 5); ++j)
@@ -706,6 +728,17 @@ public:
                 if (! h.tap && ! h.fill && seconds > 0.001 && seconds < 0.13) v *= 0.93f;
                 lastSnare = h.beat;
             }
+            // Grace notes and taps lead into the next accent. Leave room
+            // for the backbeat and let the last soft note lean towards it.
+            if (h.tap && ! h.ownMs && ! h.fill && ! h.userWritten && ! machine && piece == PieceSnare)
+            {
+                for (size_t j = at + 1; j < hits.size() && hits[j].beat - h.beat <= 0.51; ++j)
+                    if (hits[j].voice == Snare && ! hits[j].tap)
+                    {
+                        v *= 1.0f - settle * (hits[j].beat - h.beat < 0.3 ? 0.18f : 0.08f);
+                        break;
+                    }
+            }
             if (h.fill)
             {
                 v *= lerp (0.80f, 1.02f, fillPower) + (0.05f + 0.13f * fillPower) * (h.fillPos - 0.35f);
@@ -724,7 +757,7 @@ public:
             const uint32_t stroke = mix (mix (mix (liveFor (piece), 0x57u + (uint32_t) h.voice), (uint32_t) (b * 96 + step)), h.ownMs ? 7u + (uint32_t) -h.ms : 0u);
             const float gv = gaussOf (stroke), gt = gaussOf (mix (stroke, 991u));
             const float spread = h.tap ? 0.11f : (h.accent ? 0.022f : 0.042f);
-            v *= 1.0f + hum * D.velVar * (spread * gv + 0.026f * flow (4, now) + 0.020f * flow (5 + limb, now));
+            v *= 1.0f + hum * D.velVar * (spread * gv + 0.026f * flow (kStreams, now) + 0.020f * flow (kStreams + 1 + owner, now));
 
             // Dynamics knob: distance between the quiet and the loud notes
             const float pivot = 0.66f;
@@ -752,7 +785,7 @@ public:
             if (piece == PieceSnare) ms += (s.pocket - 0.5f) * 30.0f;
             // One body, one clock: the whole kit leans together and wanders slowly back.
             // Each limb only strays a little from the others.
-            ms += loose * (1.00f * flow (0, now) + 0.26f * flow (1 + limb, now)
+            ms += loose * (1.00f * flow (0, now) + 0.26f * flow (1 + owner, now)
                            + 0.30f * gaussOf (mix (mix (who, 91u + (uint32_t) limb), (uint32_t) step))
                            + 0.30f * gt * (h.accent ? 0.7f : 1.0f));
             if (h.tap && ! h.ownMs) ms += 1.8f * settle * tempoScale;           // ghosts drag a hair
@@ -762,10 +795,14 @@ public:
             // a drummer's natural swing straightens out as the tempo climbs; the knob always means what it says
             const float own = D.swing * std::max (0.4f, std::min (1.0f, (float) (1.0 - (bpm - 118.0) / 160.0)));
             const float swing8 = clamp01 (s.swing + own * (1.0f - s.swing));
-            // Native meters swing inside their own pairs of steps; a 4/4 groove keeps its pairs.
-            const double swing = isNative ? swung (h.beat, swing8, 8.0 / n * (s.swing8 ? 2.0 : 1.0))
-                                          : (n == 16 || h.userWritten ? swung (h.beat, swing8, s.swing8) : h.beat);
-            notes.push_back ({ b * 4.0 + swing, ms, (uint8_t) h.voice, (uint8_t) std::max (1, std::min (127, vel)), h.alt });
+            // In compound time the dotted-quarter pulses stay put. Only
+            // displace the sixteenth inside each eighth of a 6/8 groove.
+            double swing = h.beat;
+            if (h.userWritten || n == 16)
+                swing = swung (h.beat, swing8, s.swing8);
+            else if (isNative && s.meter != 12)
+                swing = swung (h.beat, swing8, 8.0 / n * (s.meter == 3 && s.swing8 ? 2.0 : 1.0));
+            notes.push_back ({ b * 4.0 + swing, ms, (uint8_t) h.voice, (uint8_t) std::max (1, std::min (127, vel)), h.alt, false, h.userWritten, s.genre == 11 });
         }
     }
 
@@ -780,15 +817,20 @@ private:
     // real players drift. It closes on itself after 16 bars, so loops have no seam.
     // The random points are laid down once per performance; reading them back is cheap.
     static constexpr int kFlowPoints = 64 + 32 + 16 + 8 + 4 + 2;
-    std::array<std::array<float, kFlowPoints>, 8> flows;
+    static constexpr int kStreams = Slot::NumParts + 1;
+    std::array<std::array<float, kFlowPoints>, 2 * kStreams> flows;
     void layFlow (int which)
     {
-        static const uint32_t ids[8] = { 1, 2, 3, 4, 11, 12, 13, 14 };
-        static const int owner[8] = { Slot::PartKick, Slot::PartKick, Slot::PartSnare, Slot::PartHands, Slot::PartKick, Slot::PartKick, Slot::PartSnare, Slot::PartHands };
-        auto& f = flows[(size_t) which]; size_t at = 0;
+        // The shared clock belongs to the player. A new kick take must
+        // never reseed the touch or placement of a locked snare.
+        const int stream = which % kStreams;
+        const uint32_t id = (uint32_t) (stream + (which < kStreams ? 1 : 11));
+        const uint32_t source = stream == 0 ? who : live[stream - 1];
+        auto& f = flows[(size_t) which];
+        size_t at = 0;
         for (int period = 1; period <= 32; period *= 2)
             for (int c = 0; c < 64 / period; ++c)
-                f[at++] = gaussOf (mix (mix (mix (live[owner[which]], ids[which] * 131u), (uint32_t) period), (uint32_t) c));
+                f[at++] = gaussOf (mix (mix (mix (source, id * 131u), (uint32_t) period), (uint32_t) c));
     }
     float flow (int which, double beat) const
     {
@@ -805,16 +847,7 @@ private:
         }
         return sum / std::sqrt (power);
     }
-    uint32_t liveFor (int piece) const
-    {
-        switch (piece)
-        {
-            case PieceKick: return live[Slot::PartKick];
-            case PieceSnare: return live[Slot::PartSnare];
-            case PieceHats: case PieceCymbals: return live[Slot::PartHands];
-            default: return live[Slot::PartToms];
-        }
-    }
+    uint32_t liveFor (int piece) const { return live[partOf (piece)]; }
 
     enum Place { Beat, Off8, OffA, OffE };
     Place place (int i) const
@@ -1289,6 +1322,8 @@ private:
 Slot withPad (const Slot& in)
 {
     Slot s = in;
+    if (s.fillEvery != 0 && s.fillEvery != 1 && s.fillEvery != 2 && s.fillEvery != 4 && s.fillEvery != 8)
+        s.fillEvery = 4;
     s.fillComplexity = clamp01 (in.fillComplexity + (in.complexity - 0.5f) * 0.55f);
     s.fillIntensity = clamp01 (in.fillIntensity + (in.intensity - 0.62f) * 0.5f);
     return s;
@@ -1338,23 +1373,6 @@ bool Lanes::sameNotesAs (const Lanes& o) const
 
 const PatternDef& patternDef (const Slot& s)
 {
-    if (s.session)
-    {
-        // Session charts are stored as score masks. Their grid and title are
-        // available here too, while groove() supplies the actual preview.
-        static const auto metadata = []
-        {
-            std::array<PatternDef, 13 * 3 * 30> result {};
-            Slot q; q.session = true;
-            for (int i = 0; i < (int) result.size(); ++i)
-            {
-                q.genre = i / 90; q.drummer = i / 30 % 3; q.pattern = i % 30;
-                result[(size_t) i].name = sessions::title (q);
-            }
-            return result;
-        }();
-        return metadata.at ((size_t) ((s.genre * 3 + s.drummer) * 30 + s.pattern));
-    }
     const auto& g = genre (s.genre);
     return s.pattern < 15 ? g.patterns[(size_t) s.pattern] : g.drummers[(size_t) s.drummer].own[(size_t) (s.pattern - 15)];
 }
@@ -1382,7 +1400,7 @@ Lanes parse (const PatternDef& d)
 
 Lanes groove (const Slot& s)
 {
-    if (s.session) return sessions::preview (s);
+    if (native::isNative (s)) return native::groove12 (s);
     // turning a knob asks for the same groove over and over
     struct Last { std::array<int, 7> key {}; Lanes lanes; bool valid = false; };
     static thread_local Last last;
@@ -1427,27 +1445,6 @@ bool reshuffle (Slot& s)
     bool anyAudibleUnlocked = false;
     for (int i = 0; i < Slot::NumParts; ++i) anyAudibleUnlocked = anyAudibleUnlocked || (((s.locks >> i) & 1) == 0 && audible (i));
     if (! anyAudibleUnlocked) return false;
-    if (s.session)
-    {
-        // Session regeneration can change articulation, timing and velocity
-        // even when the chart's written onsets stay the same.
-        const auto original = perform (s, 4);
-        const auto same = [] (const Note& a, const Note& b)
-        {
-            return a.beat == b.beat && a.ms == b.ms && a.voice == b.voice && a.vel == b.vel;
-        };
-        Slot q = s;
-        for (int attempt = 0; attempt < 8; ++attempt)
-        {
-            for (int i = 0; i < Slot::NumParts; ++i)
-                if (!(s.locks & (1 << i))) q.take[(size_t) i] = q.take[(size_t) i] % 99999 + 1;
-            const auto candidate = perform (q, 4);
-            if (! std::equal (original.notes.begin(), original.notes.end(), candidate.notes.begin(), candidate.notes.end(), same))
-            { s.take = q.take; return true; }
-        }
-        return false;
-    }
-
     auto masked = [&] (Lanes candidate)
     {
         if (s.ownKick || muted (PieceKick)) candidate.k = before.k;
@@ -1477,12 +1474,19 @@ std::vector<uint8_t> grooveToSteps (const Slot& s, bool snare, int seqBars)
     const Lanes L = groove (s);
     std::vector<uint8_t> out (kSeqSteps, 0);
     const auto& lane = snare ? L.s : L.k;
-    for (int i = 0; i < 16 * seqBars; ++i)
+    for (int i = 0; i < 16 * std::clamp (seqBars, 1, 2); ++i)
     {
-        const double at = (double) i * L.perBar / 16.0;
-        const char ch = L.perBar == 16 ? lane[(size_t) (i % (16 * L.bars))]
-                                       : (at == std::floor (at) ? lane[(size_t) ((int) at % (L.perBar * L.bars))] : '.');
-        out[(size_t) i] = ch == '.' ? 0 : (has ("ogb", ch) ? 1 : (has ("XRKfd", ch) ? 3 : 2));
+        // Quantize every written stroke onto the manual grid, including
+        // triplet offbeats which would otherwise disappear during copying.
+        const int first = (i * L.perBar + 15) / 16;
+        const int limit = ((i + 1) * L.perBar + 15) / 16;
+        for (int j = first; j < limit; ++j)
+        {
+            const char ch = lane[(size_t) (j % (L.perBar * L.bars))];
+            if (ch == '.') continue;
+            out[(size_t) i] = has ("ogb", ch) ? 1 : (has ("XRKfd", ch) ? 3 : 2);
+            break;
+        }
     }
     return out;
 }
@@ -1527,17 +1531,12 @@ void dropLayerBefore (Performance& p, double beat)
 
 // A section's energy/density override arrives on the events that are actually heard:
 // over the ramp bars the velocities move from the previous section's feel to this one's,
-// and surplus soft notes (density) fall away bar by bar. Pinned lanes and protected
-// hits keep exactly what was frozen; the steady pulse parts are not touched.
-void rampSection (Performance& p, const Slot& s, const Spot& at)
+// and surplus soft notes (density) fall away bar by bar. Manual
+// hits keep exactly their written dynamics; the steady pulse parts are not touched.
+void rampSection (Performance& p, const Spot& at)
 {
     const int bars = std::min (at.rampBars, Song::kMaxBars);
     if (bars <= 0 || p.notes.empty()) return;
-    auto pinned = [&s] (const Note& n)
-    {
-        const int lane = laneOf (n);
-        return lane >= 0 && lane < kLaneCount && s.lanes[(size_t) lane].pinned;
-    };
     const auto bound = std::lower_bound (p.notes.begin(), p.notes.end(), bars * 4.0 - 1.0e-6,
                                          [] (const Note& n, double b) { return n.beat < b; });
     size_t w = 0;
@@ -1548,11 +1547,11 @@ void rampSection (Performance& p, const Slot& s, const Spot& at)
         const float gain = 1.0f + (at.rampFrom - 1.0f) * (1.0f - t);
         const float thin = at.rampThin * (1.0f - t);
         const bool pulse = it->voice >= PulseBeat;
-        const bool keep = pulse || it->protectedHit || pinned (*it) || thin <= 0.0f
+        const bool keep = pulse || it->protectedHit || thin <= 0.0f
                           || it->vel >= 1 + (int) (34.0f * thin);
         if (! keep) continue;
         Note n = *it;
-        if (! pulse && ! n.protectedHit && ! pinned (n) && gain != 1.0f)
+        if (! pulse && ! n.protectedHit && gain != 1.0f)
             n.vel = (uint8_t) std::clamp (1 + (int) std::lround ((n.vel - 1) * gain), 1, 127);
         p.notes[w++] = n;
     }
@@ -1643,59 +1642,13 @@ Performance studioPart (const Slot& in, int bars, double bpm, const Spot& at, Fi
     return p;
 }
 
-Performance sessionPart (const Slot& in, int bars, double bpm, const Spot& at, FillMap& fills)
-{
-    auto p = sessions::render (in, bars, bpm, at.occasion, false);
-    for (int b = 0; b < bars && b < (int) fills.size(); ++b)
-        if (in.fillEvery > 0 && (b + 1) % in.fillEvery == 0)
-            fills[(size_t) b] = in.fillStart > 0 ? (float) in.fillStart - 1 : 2.0f;
-    if (at.inSong && bars > 0)
-    {
-        const double last = p.lengthBeats - 4.0;
-        const bool stop = at.lead == Lead::Stop;
-        const bool fill = ! stop && (at.lead != Lead::Straight || at.transition > 0);
-        const int beats = at.transition > 0 ? at.transition : (at.lead == Lead::Build ? 4 : 2);
-        const double cut = fill ? p.lengthBeats - beats : last;
-        // Only replace the section's exit. A sustained groove should not
-        // inherit a scheduled fill on a Straight or Stop transition.
-        if (fill || stop || (in.fillEvery > 0 && bars % in.fillEvery == 0))
-        {
-            auto ending = in;
-            ending.fillEvery = 0;
-            ending.crash = false;
-            auto tail = sessions::render (ending, bars, bpm, at.occasion, fill);
-            std::erase_if (p.notes, [cut] (const Note& n) { return n.beat >= cut; });
-            for (auto n : tail.notes)
-                if (n.beat >= cut && (! stop || n.beat <= last + 2.01))
-                {
-                    if (at.lead == Lead::Build || at.lead == Lead::PullBack)
-                    {
-                        const double t = (n.beat - cut) / (p.lengthBeats - cut);
-                        const double gain = at.lead == Lead::Build ? 0.9 + 0.3 * t : 1.0 - 0.32 * t;
-                        n.vel = (uint8_t) std::clamp ((int) std::lround (n.vel * gain), 1, 127);
-                    }
-                    p.notes.push_back (n);
-                }
-        }
-        if (bars <= (int) fills.size()) fills[(size_t) bars - 1] = fill ? (float) (4 - beats) : 99.0f;
-        if (! at.crashIn)
-            std::erase_if (p.notes, [] (const Note& n) { return n.beat < 0.05 && n.voice == Crash1; });
-    }
-    adaptMeter (p, Meter::supported (in.meter, in.meter > 4 ? 8 : 4));
-    return p;
-}
-
 Performance performPart (const Slot& in, int bars, double bpm, const Spot& at)
 {
     FillMap fillFromBar;
     fillFromBar.fill (99.0f);
-    auto p = in.session ? sessionPart (in, bars, bpm, at, fillFromBar)
-                        : studioPart (in, bars, bpm, at, fillFromBar);
+    auto p = studioPart (in, bars, bpm, at, fillFromBar);
     // A section's energy override arrives over its ramp bars, on the events that are heard.
-    if (at.rampBars > 0) rampSection (p, in, at);
-    // The lane engine shapes the primary lanes before the second percussionist listens.
-    applyLanes (p, in, bpm);
-    std::stable_sort (p.notes.begin(), p.notes.end(), [] (const Note& a, const Note& b) { return a.beat < b.beat; });
+    if (at.rampBars > 0) rampSection (p, at);
     // The optional second percussionist rides on top of the finished primary: primary notes
     // stay exactly what they are, the layer only appends its own (flagged) notes.
     if (in.layer.enabled && ! in.layer.muted)
@@ -1707,7 +1660,6 @@ Performance performPart (const Slot& in, int bars, double bpm, const Spot& at)
         lp.fillFrom = &fillFromBar;
         ensemble::addLayer (p, in, lp);
         if (at.entry > 0) dropLayerBefore (p, at.entry * 4.0);   // the percussionist joins on their bar
-        applyLayerLane (p, in, bpm);                            // the layer's lane, after the ensemble
         if (layerSolo (in)) stripPrimary (p);      // solo: the layer stands alone
     }
     return p;
@@ -1718,7 +1670,7 @@ float energy (const Slot& s) { return s.intensity * 0.75f + s.complexity * 0.25f
 
 Performance perform (const Slot& in, int bars, double bpm)
 {
-    if (in.session || ! in.evolve || bars <= kCycleBars) return performPart (in, bars, bpm, {});
+    if (! in.evolve || bars <= kCycleBars) return performPart (in, bars, bpm, {});
     // Preserve the original 16 bars exactly. Vary only unlocked touch and timing
     // on alternate passes, leaving written steps, rests and limb counts intact.
     auto out = performPart (in, kCycleBars, bpm, {});
@@ -1727,18 +1679,11 @@ Performance perform (const Slot& in, int bars, double bpm)
     for (int offset = kCycleBars; offset < bars; offset += kCycleBars)
         for (auto n : first)
         {
-            const int piece = pieceOf (n.voice);
-            const int part = piece == PieceKick ? Slot::PartKick : piece == PieceSnare ? Slot::PartSnare
-                           : piece == PieceHats || piece == PieceCymbals ? Slot::PartHands : Slot::PartToms;
-            const bool written = (part == Slot::PartKick && in.ownKick) || (part == Slot::PartSnare && in.ownSnare);
+            const int part = partOf (pieceOf (n.voice));
             const auto seed = mix (seedFor (in, in.take[(size_t) part]), (uint32_t) (n.beat * 960) + n.voice);
             n.beat += offset * 4.0;
             if (n.beat >= out.lengthBeats) break;
-            const int lane = laneOf (n);
-            // The alternate pass varies touch and timing only: protected hits and pinned
-            // lanes keep exactly what the lane engine froze for them.
-            if ((offset / kCycleBars) % 2 && ! written && !(in.locks & (1 << part))
-                && ! n.protectedHit && !(lane >= 0 && lane < kLaneCount && in.lanes[(size_t) lane].pinned))
+            if ((offset / kCycleBars) % 2 && n.voice < PulseBeat && ! n.protectedHit && !(in.locks & (1 << part)))
             {
                 n.vel = (uint8_t) std::clamp ((int) n.vel + (int) (seed % 11) - 5, 1, 127);
                 n.ms = std::clamp (n.ms + (unit (mix (seed, 17)) - 0.5f) * 10.0f * in.humanize, -70.0f, 45.0f);
@@ -1757,6 +1702,7 @@ Lead resolveLead (const Song& song, int i, const std::array<Slot, kNumSlots>& sl
     if (! last && song.sections[(size_t) (i + 1)].region != Region::Groove) return Lead::Straight;
     if (now.lead != Lead::Auto) return now.lead;
     if (now.tailUnits > 0) return Lead::Straight;
+    if (now.transition > 0) return Lead::Fill;
     const Slot& a = slots[(size_t) now.slot];
     if (last) return song.ending == Ending::Big ? Lead::Build : (song.ending == Ending::Hit && a.fillEvery > 0 ? Lead::Fill : Lead::Straight);
     if (a.fillEvery == 0) return Lead::Straight;                // you switched this slot's fills off
@@ -1782,11 +1728,13 @@ Performance performSong (const Song& song, const std::array<Slot, kNumSlots>& sl
         {
             if (sec.region == Region::FillOnly)
             {
+                const auto& source = slots[(size_t) sec.slot];
                 const auto fill = transitionFill (sec, bpm);
                 const double start = (elapsed - pickupUnits (sec)) / 6.0;
                 for (auto n : fill.notes)
                 {
                     n.beat += start;
+                    n.percussionPart = source.genre == 11;
                     out.notes.push_back (n);
                 }
             }
@@ -1815,7 +1763,7 @@ Performance performSong (const Song& song, const std::array<Slot, kNumSlots>& sl
         spot.occasion = heard[(size_t) sec.slot]++;
         spot.lead = resolveLead (song, i, slots);
         spot.crashIn = before != Lead::PullBack || s.intensity > 0.58f;     // a quiet verse doesn't start with a crash
-        if (afterTransition) spot.crashIn = false;   // a single landing is placed after lane processing below
+        if (afterTransition) spot.crashIn = false;   // a single landing is placed on the downbeat below
         spot.nextLoud = last || transitionAhead ? 0.85f : slots[(size_t) song.sections[(size_t) (i + 1)].slot].intensity;
         spot.finale = last && song.ending == Ending::Big;
         // percussion entry: 0 silences the layer for the whole section, 1.. joins on that bar
@@ -1835,14 +1783,14 @@ Performance performSong (const Song& song, const std::array<Slot, kNumSlots>& sl
         const auto part = performPart (s, bars, bpm, spot);
         if (afterTransition && incoming->region == Region::FillOnly && incoming->landingCrash
             && ! (s.mutes & (1 << PieceCymbals)) && ! layerSolo (s))
-            out.notes.push_back ({ at, 0, Crash1, (uint8_t) lerp (76, 122, s.intensity) });
+            out.notes.push_back ({ at, 0, Crash1, (uint8_t) lerp (76, 122, s.intensity), kSilent, false, false, s.genre == 11 });
         const double msToBeats = bpm / 60000.0;
         for (auto n : part.notes)
         {
             if (n.beat < 0 || n.beat >= sec.beatLength()) continue;
             if (afterTransition && n.beat < 0.05 && n.voice >= Crash1 && n.voice <= Splash) continue;
             n.beat += at;
-            // Lane offsets and flams can straddle a cut even when the grid
+            // Human timing and flams can straddle a cut even when the grid
             // is inside it. Keep downbeats, discard orphaned grace notes.
             const double played = n.beat + n.ms * msToBeats;
             if ((afterTransition || sec.tailUnits > 0) && played < at)
@@ -1866,7 +1814,7 @@ Performance performSong (const Song& song, const std::array<Slot, kNumSlots>& sl
         {
             // the song's ending is the last slot's primary: a soloed layer silences it too
             if (((s.mutes >> pieceOf (voice)) & 1) == 0 && ! layerSolo (s))
-                out.notes.push_back ({ at, ms, (uint8_t) voice, (uint8_t) std::max (1, std::min (127, vel)), kSilent });
+                out.notes.push_back ({ at, ms, (uint8_t) voice, (uint8_t) std::max (1, std::min (127, vel)), kSilent, false, false, s.genre == 11 });
         };
         hit (Kick, v - 2, 0.0f); hit (Crash1, v, 1.5f);
         if (song.ending == Ending::Big) hit (TomFloor, v - 8, 3.0f);
@@ -1940,18 +1888,13 @@ static Performance studioFills (const Slot& in, double bpm)
 
 Performance performFills (const Slot& in, double bpm)
 {
-    auto p = in.session ? sessions::render (in, 4, bpm, 0, true) : studioFills (in, bpm);
-    if (in.session) adaptMeter (p, Meter::supported (in.meter, in.meter > 4 ? 8 : 4));
-    // The lane engine shapes the primary lanes before the second percussionist listens.
-    applyLanes (p, in, bpm);
-    std::stable_sort (p.notes.begin(), p.notes.end(), [] (const Note& a, const Note& b) { return a.beat < b.beat; });
+    auto p = studioFills (in, bpm);
     // The layer answers the fills themselves: no fillFrom map, it watches the primary's notes.
     if (in.layer.enabled && ! in.layer.muted)
     {
         ensemble::LayerPlan lp;
         lp.bars = 4;
         ensemble::addLayer (p, in, lp);
-        applyLayerLane (p, in, bpm);               // the layer's lane, after the ensemble
         if (layerSolo (in)) stripPrimary (p);      // solo: the layer stands alone here too
     }
     return p;

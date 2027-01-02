@@ -1,6 +1,5 @@
 #include "Processor.h"
 #include "KitBalance.h"
-#include "../engine/Sessions.h"
 #include "Editor.h"
 #include <algorithm>
 #include <cstring>
@@ -8,7 +7,20 @@ using namespace drm;
 
 static bool isStandalone() { return juce::PluginHostType::getPluginLoadedAs() == juce::AudioProcessor::wrapperType_Standalone; }
 
-namespace { uint64_t fnvMix (uint64_t, uint64_t); uint64_t slotHashOf (const drm::Slot&); uint64_t bpmHashOf (double); }   // defined below, near grooveKey
+namespace
+{
+int clipBars (int bars)
+{
+    if (bars >= 8) return 8;
+    if (bars >= 4) return 4;
+    return bars >= 2 ? 2 : 1;
+}
+
+uint64_t fnvMix (uint64_t, uint64_t);
+uint64_t slotHashOf (const drm::Slot&);
+uint64_t bpmHashOf (double);
+bool isStudioSlot (const juce::ValueTree&);
+}
 
 DrmrProcessor::DrmrProcessor()
     : AudioProcessor (isStandalone() ? BusesProperties().withOutput ("Out", juce::AudioChannelSet::stereo(), true) : BusesProperties()),
@@ -75,15 +87,14 @@ void DrmrProcessor::renderSlot (int i)
     a->crash = s.crash;
     a->mutes = s.mutes;
     a->layerSolo = s.layer.enabled && !s.layer.muted && s.layer.solo && ((s.mutes >> PiecePerc) & 1) == 0;
-    a->pinnedMask = pinnedMaskOf (s);
     // The performer works in the host's meter: hand it a transient slot stamped with the
     // current numerator. Runtime only — never saved, never hashed, so 4/4 renders exactly
     // as it always did.
-    const auto stamped = std::make_unique<Slot> (s);
-    stamped->meter = renderedMeter.numerator;
-    const int cycles = ! s.session && s.evolve ? 2 : 1;
-    a->main = perform (*stamped, cycles * kCycleBars, renderedBpm);
-    a->fill = performFills (*stamped, renderedBpm);
+    auto stamped = s;
+    stamped.meter = renderedMeter.numerator;
+    const int cycles = s.evolve ? 2 : 1;
+    a->main = perform (stamped, cycles * kCycleBars, renderedBpm);
+    a->fill = performFills (stamped, renderedBpm);
     shown[(size_t) i] = a->main;
     player.setSlot (i, std::move (a));
     stale[(size_t) i] = false;
@@ -124,7 +135,7 @@ void DrmrProcessor::renderSong (bool background)
         // At most one worker. Discard outdated results, coalescing edits until
         // the next timer tick. Explicit restore/export needs a synchronous snapshot.
         if (background && songJob.valid()) return;
-        // The bank is ~135k: snapshot it onto the heap once and hand the worker a
+        // Snapshot the bank on the heap once and hand the worker a
         // reference, so no large copy ever sits on a stack. Each slot is stamped with
         // the meter the performer works in (runtime only, never saved or hashed).
         auto bank = std::make_shared<std::array<Slot, kNumSlots>> (slots);
@@ -151,12 +162,8 @@ void DrmrProcessor::renderSong (bool background)
     songStale = false;
 }
 
-// Telling the host about every pixel of a knob movement would swamp it, so changes are collected here.
-// Drummers also play differently at different tempos: follow the song when it moves.
-void DrmrProcessor::timerCallback()
+void DrmrProcessor::syncTempo()
 {
-    if (const int s = slotFromHost.exchange (-1); s >= 0) { selected = s; ++stateVersion; }
-
     const auto signature = meter();
     const double bpm = hostBpm / signature.scale();
     if (signature.numerator != renderedMeter.numerator || std::abs (bpm - renderedBpm) > renderedBpm * 0.02)
@@ -167,6 +174,16 @@ void DrmrProcessor::timerCallback()
         songStale = true;
         ++stateVersion;
     }
+}
+
+// Telling the host about every pixel of a knob movement would swamp it, so changes are collected here.
+// Drummers also play differently at different tempos: follow the song when it moves.
+void DrmrProcessor::timerCallback()
+{
+    if (! player.restoring)
+        if (const int s = slotFromHost.exchange (-1); s >= 0) { selected = s; ++stateVersion; }
+
+    syncTempo();
     // what you can hear or see first, the other slots a few at a time
     if (stale[(size_t) selected]) renderSlot (selected);
     if (const int p = player.playingSlot; p >= 0 && stale[(size_t) p]) renderSlot (p);
@@ -179,7 +196,7 @@ void DrmrProcessor::timerCallback()
         for (int n = 0; n < 128; ++n)
         {
             int v = -1;
-            for (int e = 0; e < kExtras; ++e) if (const auto& x = drums.extras[(size_t) e]; x.on && x.note == n && x.role > 0) v = roles()[(size_t) x.role].voice;
+            for (int e = 0; e < kExtras; ++e) if (const auto& x = drums.extras[(size_t) e]; x.on && x.note == n && x.role > 0 && x.role < (int) roles().size()) v = roles()[(size_t) x.role].voice;
             for (int b = 0; b < kBasics; ++b) if (drums.notes[(size_t) b] == n) v = basicVoice (b);
             soundFor[(size_t) n] = v >= PulseBeat ? (int) Shaker : v;
         }
@@ -194,6 +211,11 @@ void DrmrProcessor::select (int i, bool cue)
     slotFromHost = -1;
     selected = juce::jlimit (0, kNumSlots - 1, i);
     if (cue) player.requestSlot = selected.load();
+    syncSlotParameter();
+}
+
+void DrmrProcessor::syncSlotParameter()
+{
     if (slotParam->get() != selected + 1)
     {
         const juce::ScopedValueSetter<DrmrProcessor*> scope (notifyingSlot, this);
@@ -237,24 +259,7 @@ void DrmrProcessor::handleAsyncUpdate()
 {
     juce::ValueTree late;
     { const juce::ScopedLock l (stateLock); std::swap (late, incoming); }
-    if (late.isValid())
-    {
-        setupName = late.getProperty ("setup").toString();
-        kitPresetName = late.getProperty ("kitName").toString();
-        restore (late, true);
-        return;
-    }
-    if (restored.exchange (false))
-    {
-        for (int i = 0; i < kNumSlots; ++i) renderSlot (i);
-        renderSong();
-        setPower (player.enabled);
-        select (selected, false);
-        player.requestSlot = -1;
-        player.restoredSlot = selected.load();
-        player.restoring = false;
-        ++stateVersion;
-    }
+    if (late.isValid()) applyState (late, true);
 }
 
 namespace
@@ -262,10 +267,10 @@ namespace
 juce::File midiInto (const juce::String& label, const std::vector<uint8_t>& bytes)
 {
     auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("DRMR");
-    dir.createDirectory();
-    auto file = dir.getChildFile (juce::File::createLegalFileName (label) + ".mid");
-    file.replaceWithData (bytes.data(), bytes.size());
-    return file;
+    if (bytes.empty() || dir.createDirectory().failed()) return {};
+    const auto base = juce::File::createLegalFileName (label);
+    const auto file = dir.getChildFile (base + ".mid");
+    return file.replaceWithData (bytes.data(), bytes.size()) ? file : juce::File();
 }
 juce::String barsText (int n) { return juce::String (n) + (n == 1 ? " bar" : " bars"); }
 const char* partSuffix (DrmrProcessor::PartExport part)
@@ -290,124 +295,28 @@ uint64_t slotHashOf (const Slot& s)
     for (auto v : s.kickSteps) mix (v);
     for (auto v : s.snareSteps) mix (v);
     mix (s.evolve); mix (s.character); mixF (s.pocket);
-    if (s.session)
-    {
-        mix (s.session);
-        mix ((uint32_t) (s.phase + 1));
-        mix ((uint32_t) s.fillStyle);
-    }
     mix (s.layer.enabled ? 1 : 0);                       // the percussion layer is part of what gets rendered
     mix ((uint32_t) s.layer.player); mix ((uint32_t) s.layer.pattern); mix ((uint32_t) s.layer.mode); mix ((uint32_t) s.layer.take);
     mixF (s.layer.density); mixF (s.layer.intensity);
     mix (s.layer.muted ? 1 : 0); mix (s.layer.solo ? 1 : 0);
     mixF (s.complexity); mixF (s.intensity); mixF (s.swing); mixF (s.feel); mixF (s.humanize);
     mixF (s.dynamics); mixF (s.ghosts); mixF (s.hats); mixF (s.fillComplexity); mixF (s.fillIntensity);
-    // the lanes: trims, pins and every step edit change what gets rendered. Slot.meter is
-    // deliberately absent: it is stamped at render time and must not trigger re-renders.
-    for (const auto& ln : s.lanes)
-    {
-        mixF (ln.density); mixF (ln.accent); mixF (ln.swing); mixF (ln.humanize);
-        mix ((uint64_t) (uint32_t) ln.offsetMs); mix ((uint64_t) (uint32_t) ln.pattern); mix ((uint64_t) (uint32_t) ln.bars);
-        mix (ln.pinned ? 1 : 0);
-        uint64_t pl = 0; std::memcpy (&pl, &ln.pinLength, sizeof (pl)); mix (pl);
-        for (const auto& n : ln.frozen)
-        {
-            uint64_t b = 0; std::memcpy (&b, &n.beat, sizeof (b)); mix (b);
-            uint32_t mf = 0; std::memcpy (&mf, &n.ms, sizeof (mf)); mix (mf);
-            mix (n.voice); mix (n.vel); mix (n.alt);
-            mix (n.percussionLayer ? 1 : 0); mix (n.protectedHit ? 1 : 0);
-        }
-        for (const auto& st : ln.steps)
-        {
-            mix ((uint64_t) (uint32_t) st.velocity); mix ((uint64_t) (uint32_t) st.probability);
-            mix ((uint64_t) (uint32_t) st.offsetMs); mix ((uint64_t) (uint32_t) st.repeats);
-            mix ((uint64_t) (uint32_t) st.voice); mix (st.flam ? 1 : 0);
-        }
-    }
     for (unsigned char c : s.name) mix (c);
     return h;
 }
 
 uint64_t bpmHashOf (double b) { uint64_t u = 0; std::memcpy (&u, &b, sizeof (u)); return fnvMix (1469598103934665603ULL, u); }
 
-// Cheap identity of a rendered performance, for the collision cache: any re-render
-// that changes what is shown changes this digest too.
-uint64_t performanceDigest (const Performance& p)
-{
-    uint64_t h = 1469598103934665603ULL;
-    auto mix = [&h] (uint64_t v) { h = fnvMix (h, v); };
-    uint64_t len = 0; std::memcpy (&len, &p.lengthBeats, sizeof (len)); mix (len);
-    for (const auto& n : p.notes)
-    {
-        uint64_t b = 0; std::memcpy (&b, &n.beat, sizeof (b)); mix (b);
-        uint32_t mf = 0; std::memcpy (&mf, &n.ms, sizeof (mf)); mix (mf);
-        mix (n.voice); mix (n.vel); mix (n.alt); mix (n.percussionLayer ? 1 : 0);
-        mix ((uint64_t) (uint32_t) laneOf (n));     // which lane the stroke lands on: routing depends on it
-    }
-    return h;
-}
-
-// Two different lanes reaching the same drum (fallback routing included) within a hair
-// of the same moment: a flam nobody asked for, and one note will cut the other off.
-// Inside a single lane a close pair is a written flam, so only cross-lane pairs count —
-// but one event landing on the same pitch through two different kit outputs is a
-// conflict too, and so is anything a single event flams by itself via its extras.
-constexpr double kCollisionWindow = 0.02;       // beats
-
-bool conflictsIn (const Kit& kit, const Performance& p, double bpm)
-{
-    if (p.notes.empty()) return false;      // one event alone can still flam itself via its extra drums
-    const auto view = viewOf (kit);
-    struct Hit { int pitch; double at; int lane; };
-    std::vector<Hit> hits;
-    hits.reserve (p.notes.size());
-    int firstOutputOf[128];                 // per event: output that first hit each pitch, -1 none
-    for (const auto& n : p.notes)
-    {
-        std::fill (std::begin (firstOutputOf), std::end (firstOutputOf), -1);
-        const double at = n.beat + (double) n.ms * bpm / 60000.0;
-        bool selfConflict = false;
-        route (view, n.voice, n.alt, n.vel, [&] (int note, int, int output)
-        {
-            if (note < 0 || note >= 128) return;        // outside MIDI pitch range
-            if (const int prev = firstOutputOf[note]; prev >= 0)
-            {
-                if (prev != output) selfConflict = true;    // same pitch, two drums of one event
-                return;                                     // same drum twice: a written double, not a flam
-            }
-            firstOutputOf[note] = output;
-            hits.push_back ({ note, at, laneOf (n) });      // every drum this stroke lands on
-        });
-        if (selfConflict) return true;
-    }
-    std::sort (hits.begin(), hits.end(), [] (const Hit& a, const Hit& b) { return a.pitch != b.pitch ? a.pitch < b.pitch : a.at < b.at; });
-    for (size_t k = 1; k < hits.size(); ++k)
-        if (hits[k].pitch == hits[k - 1].pitch && hits[k].lane != hits[k - 1].lane
-            && hits[k].at - hits[k - 1].at < kCollisionWindow)
-            return true;
-    return false;
-}
-
 // which groove this is, whatever the knobs say
 Slot load (const juce::ValueTree&, bool allowLayer = true);
 juce::String grooveBase (const Slot& s)
 {
     juce::String k;
-    if (s.session) k << "Sessions/";
     k << s.genre << "/" << s.drummer << "/" << s.pattern;
     for (int t : s.take) k << "/" << t;
     return k;
 }
 
-juce::String sessionLabel (const Slot& s)
-{
-    juce::String label ("Sessions - ");
-    label << sessions::genreName (s.genre) << " - " << sessions::title (s) << " - " << sessions::playerName (s.genre, s.drummer);
-    if (s.phase >= 0) label << " Pass " << juce::String::charToString ((juce::juce_wchar) ('A' + s.phase));
-    else if (s.evolve) label << " Evolve";
-    if (s.fillStyle > 0) label << " Fill " << s.fillStyle;
-    return label;
-}
 juce::String grooveKey (Slot s)
 {
     s.name.clear(); // a favorite keeps its identity when loaded into a differently named slot
@@ -430,6 +339,7 @@ drm::Performance DrmrProcessor::partOf (const drm::Performance& source, PartExpo
 
 juce::File DrmrProcessor::writeSong (PartExport part)
 {
+    syncTempo();
     renderSong();
     const int units = arrangement.units();
     auto length = barsText (units / 24);
@@ -440,22 +350,6 @@ juce::File DrmrProcessor::writeSong (PartExport part)
     }
     return midiInto ("DRMR Song " + length + partSuffix (part),
                      midiFileBeats (partOf (songNotes, part), arrangement.beatLength(), hostBpm, viewOf (drums), "DRMR Song", renderedMeter));
-}
-
-// What the pattern grid shows the drummer doing: one public truth for the screen. Reads
-// the last rendered performance (the timer renders within a tick of any edit), cached on
-// the performance digest plus the kit stamp, so scrolling over it costs nothing.
-bool DrmrProcessor::hasCollisions() const
-{
-    const int i = juce::jlimit (0, kNumSlots - 1, selected.load());
-    const uint64_t key = fnvMix (performanceDigest (shown[(size_t) i]), (uint64_t) (uint32_t) kitVersion * 2654435761ULL + (uint64_t) (uint32_t) renderedMeter.numerator + bpmHashOf (renderedBpm));
-    if (collisionCached.load (std::memory_order_relaxed) && collisionKey.load (std::memory_order_relaxed) == key)
-        return collisionHit.load (std::memory_order_relaxed);
-    const bool hit = conflictsIn (drums, shown[(size_t) i], renderedBpm);
-    collisionKey.store (key, std::memory_order_relaxed);
-    collisionHit.store (hit, std::memory_order_relaxed);
-    collisionCached.store (true, std::memory_order_relaxed);
-    return hit;
 }
 
 // ---------------------------------------------------------------- shuffling and favorites
@@ -486,7 +380,7 @@ void DrmrProcessor::readFavorites()
 {
     starredKeys.clear(); starredNames.clear(); starredBases.clear();
     for (const auto& n : favorites.names())
-        if (const auto t = favorites.load (n); t.hasType ("SLOT"))
+        if (const auto t = favorites.load (n); isStudioSlot (t))
         {
             const auto s = load (t);
             starredNames.add (n);
@@ -499,17 +393,12 @@ bool DrmrProcessor::isStarred() const { return starredKeys.contains (grooveKey (
 
 juce::File DrmrProcessor::writeMidi (int i, int bars, PartExport part)
 {
+    if (! juce::isPositiveAndBelow (i, kNumSlots)) return {};
+    bars = clipBars (bars);
+    syncTempo();
     const auto& s = slots[(size_t) i];
-    auto track = juce::String::fromUTF8 (s.name.c_str());
-    if (s.session) track << " - " << sessionLabel (s);
+    const auto track = juce::String::fromUTF8 (s.name.c_str());
     const auto label = juce::String ("DRMR ") + track + partSuffix (part) + " " + barsText (bars);
-    if (bars > kCycleBars && (s.session || ! s.evolve))
-    {
-        auto repeated = performance (i);
-        for (auto n : performance (i).notes) { n.beat += repeated.lengthBeats; repeated.notes.push_back (n); }
-        repeated.lengthBeats *= 2;
-        return midiInto (label, midiFile (partOf (repeated, part), bars, hostBpm, viewOf (drums), track.toStdString(), renderedMeter));
-    }
     return midiInto (label, midiFile (partOf (performance (i), part), bars, hostBpm, viewOf (drums), track.toStdString(), renderedMeter));
 }
 
@@ -521,19 +410,19 @@ void DrmrProcessor::processBlock (juce::AudioBuffer<float>& audio, juce::MidiBuf
     audio.clear();
     const int n = audio.getNumSamples();
 
-    if (n <= 0) return;
+    if (n <= 0) { midi.clear(); return; }
     Host h;
     h.sampleRate = getSampleRate();
     if (auto* ph = getPlayHead())
         if (auto pos = ph->getPosition())
         {
-            if (auto b = pos->getBpm(); b && *b > 1.0) h.bpm = *b;
+            if (auto b = pos->getBpm(); b && *b > 1.0 && std::isfinite (*b)) h.bpm = *b;
             if (auto sig = pos->getTimeSignature())
             {
                 hostTimeNum.store (sig->numerator, std::memory_order_relaxed);
                 hostTimeDen.store (sig->denominator, std::memory_order_relaxed);
             }
-            if (auto q = pos->getPpqPosition())
+            if (auto q = pos->getPpqPosition(); q && std::isfinite (*q))
             {
                 h.ppq = *q;
                 // some hosts move the playhead without ever saying "playing"
@@ -541,7 +430,8 @@ void DrmrProcessor::processBlock (juce::AudioBuffer<float>& audio, juce::MidiBuf
                 h.playing = pos->getIsPlaying() || (moved > 0 && moved < block * 4.0);
                 lastPpq = h.ppq;
             }
-            if (auto bar = pos->getPpqPositionOfLastBarStart()) { h.barStart = *bar; h.hasBarStart = std::abs (h.ppq - *bar) < 8.0; }
+            else h.playing = pos->getIsPlaying();
+            if (auto bar = pos->getPpqPositionOfLastBarStart(); bar && std::isfinite (*bar)) { h.barStart = *bar; h.hasBarStart = std::abs (h.ppq - *bar) < 8.0; }
         }
     hostBpm = h.bpm;
     hostPlaying = h.playing;
@@ -616,53 +506,36 @@ void DrmrProcessor::processBlock (juce::AudioBuffer<float>& audio, juce::MidiBuf
 // ---------------------------------------------------------------- saving
 namespace
 {
-const juce::Identifier tRoot ("DRMR"), tSlot ("SLOT"), tMap ("MAP"), tKit ("KIT"), tExtra ("EXTRA"), tSong ("SONG"), tPart ("PART"), tPerc ("PERC"),
-                     tLanes ("LANES"), tLane ("LANE"), tFrozen ("FROZEN");
+const juce::Identifier tRoot ("DRMR"), tSlot ("SLOT"), tMap ("MAP"), tKit ("KIT"), tExtra ("EXTRA"), tSong ("SONG"), tPart ("PART"), tPerc ("PERC");
+constexpr int stateFormat = 7;
 
-bool isRootTree (const juce::ValueTree& t) { return t.hasType (tRoot); }
+bool usesOtherCatalogue (const juce::ValueTree& t)
+{
+    const auto flag = t.getProperty ("session", false).toString().trim();
+    return flag.isNotEmpty() && flag != "0" && ! flag.equalsIgnoreCase ("false");
+}
+
+bool isStudioSlot (const juce::ValueTree& t)
+{
+    // The removed catalogue used the same numeric IDs for unrelated grooves.
+    return t.hasType (tSlot) && ! usesOtherCatalogue (t);
+}
+
+bool isRootTree (const juce::ValueTree& t)
+{
+    if (! t.hasType (tRoot) || (int) t.getProperty ("version", 4) > stateFormat) return false;
+    int count = 0;
+    for (const auto& child : t)
+        if (child.hasType (tSlot))
+        {
+            if (! isStudioSlot (child)) return false;
+            ++count;
+        }
+    return count == kNumSlots;
+}
 
 juce::String stepsToText (const std::array<uint8_t, kSeqSteps>& s) { juce::String t; for (auto v : s) t << (int) v; return t; }
 void textToSteps (const juce::String& t, std::array<uint8_t, kSeqSteps>& s) { for (int i = 0; i < kSeqSteps; ++i) s[(size_t) i] = (uint8_t) juce::jlimit (0, 3, i < t.length() ? (int) (t[i] - '0') : 0); }
-
-// Lane step edits: sparse text, "step:velocity,probability,offsetMs,repeats,voice,flam",
-// steps that differ from the default only. Exact and round-trip stable.
-static const StepEdit defaultStep {};
-
-juce::String laneStepsToText (const std::array<StepEdit, 32>& steps)
-{
-    juce::String t;
-    for (size_t i = 0; i < steps.size(); ++i)
-    {
-        const auto& s = steps[i];
-        if (s.velocity == defaultStep.velocity && s.probability == defaultStep.probability && s.offsetMs == defaultStep.offsetMs
-         && s.repeats == defaultStep.repeats && s.voice == defaultStep.voice && s.flam == defaultStep.flam) continue;
-        t << (int) i << ":" << s.velocity << "," << s.probability << "," << s.offsetMs << "," << s.repeats << "," << s.voice << "," << (s.flam ? 1 : 0) << ";";
-    }
-    return t;
-}
-
-void laneStepsFromText (const juce::String& text, std::array<StepEdit, 32>& steps)
-{
-    for (const auto& token : juce::StringArray::fromTokens (text, ";", ""))
-    {
-        if (! token.contains (":")) continue;
-        const auto head = token.upToFirstOccurrenceOf (":", false, true);
-        if (head.isEmpty() || ! head.containsOnly ("0123456789")) continue;
-        const int index = head.getIntValue();
-        if (index < 0 || index >= 32) continue;
-        const auto fields = juce::StringArray::fromTokens (token.fromFirstOccurrenceOf (":", false, true), ",", "");
-        if (fields.size() < 6) continue;
-        StepEdit s;
-        s.velocity = fields[0].getIntValue();
-        s.probability = fields[1].getIntValue();
-        s.offsetMs = fields[2].getIntValue();
-        s.repeats = fields[3].getIntValue();
-        s.voice = fields[4].getIntValue();
-        s.flam = fields[5].getIntValue() != 0;
-        sanitize (s);
-        steps[(size_t) index] = s;
-    }
-}
 
 juce::ValueTree save (const Slot& s)
 {
@@ -670,7 +543,6 @@ juce::ValueTree save (const Slot& s)
     auto put = [&t] (const char* k, juce::var v) { t.setProperty (k, v, nullptr); };
     put ("name", juce::String::fromUTF8 (s.name.c_str())); put ("genre", s.genre); put ("drummer", s.drummer); put ("pattern", s.pattern); put ("shuffle", s.take[0]); { juce::String t4; for (int x : s.take) t4 << x << " "; put ("takes", t4.trim()); } put ("locks", (int) s.locks);
     put ("evolve", s.evolve); put ("character", s.character); put ("pocket", s.pocket);
-    put ("session", s.session); put ("phase", s.phase); put ("fillStyle", s.fillStyle);
     put ("complexity", s.complexity); put ("intensity", s.intensity); put ("swing", s.swing); put ("feel", s.feel); put ("humanize", s.humanize);
     put ("dynamics", s.dynamics); put ("ghosts", s.ghosts); put ("hats", s.hats); put ("swing8", s.swing8);
     put ("fillEvery", s.fillEvery); put ("fillStart", s.fillStart); put ("fillComplexity", s.fillComplexity); put ("fillIntensity", s.fillIntensity); put ("crash", s.crash);
@@ -682,36 +554,6 @@ juce::ValueTree save (const Slot& s)
     pp ("take", s.layer.take); pp ("density", s.layer.density); pp ("intensity", s.layer.intensity);
     pp ("muted", s.layer.muted); pp ("solo", s.layer.solo);
     t.appendChild (perc, nullptr);
-    juce::ValueTree lanesTree (tLanes);                 // the lane edits, all seven, defaults included
-    for (int l = 0; l < kLaneCount; ++l)
-    {
-        const auto& ln = s.lanes[(size_t) l];
-        juce::ValueTree lane (tLane);
-        lane.setProperty ("density", ln.density, nullptr);
-        lane.setProperty ("accent", ln.accent, nullptr);
-        lane.setProperty ("swing", ln.swing, nullptr);
-        lane.setProperty ("humanize", ln.humanize, nullptr);
-        lane.setProperty ("offsetMs", ln.offsetMs, nullptr);
-        lane.setProperty ("pattern", ln.pattern, nullptr);
-        lane.setProperty ("bars", ln.bars, nullptr);
-        lane.setProperty ("pinned", ln.pinned, nullptr);
-        lane.setProperty ("pinLength", ln.pinLength, nullptr);
-        lane.setProperty ("steps", laneStepsToText (ln.steps), nullptr);
-        for (const auto& n : ln.frozen)                 // a pin replays these verbatim: every field, exact
-        {
-            juce::ValueTree f (tFrozen);
-            f.setProperty ("b", n.beat, nullptr);
-            f.setProperty ("ms", n.ms, nullptr);
-            f.setProperty ("v", (int) n.voice, nullptr);
-            f.setProperty ("vel", (int) n.vel, nullptr);
-            f.setProperty ("alt", (int) n.alt, nullptr);
-            f.setProperty ("p", n.percussionLayer, nullptr);
-            f.setProperty ("ph", n.protectedHit, nullptr);
-            lane.appendChild (f, nullptr);
-        }
-        lanesTree.appendChild (lane, nullptr);
-    }
-    t.appendChild (lanesTree, nullptr);
     return t;
 }
 
@@ -721,12 +563,9 @@ Slot load (const juce::ValueTree& t, bool allowLayer)
     auto f = [&t] (const char* k, float d) { return juce::jlimit (0.0f, 1.0f, (float) t.getProperty (k, d)); };
     auto i = [&t] (const char* k, int d, int lo, int hi) { return juce::jlimit (lo, hi, (int) t.getProperty (k, d)); };
     s.name = t.getProperty ("name", "Slot").toString().toStdString();
-    s.session = t.getProperty ("session", false);
-    s.phase = i ("phase", -1, -1, 3);
-    s.fillStyle = i ("fillStyle", 0, 0, 18);
-    s.genre = i ("genre", 0, 0, s.session ? 12 : kNumGenres - 1);
+    s.genre = i ("genre", 0, 0, kNumGenres - 1);
     s.drummer = i ("drummer", 0, 0, 2);
-    s.pattern = i ("pattern", 0, 0, s.session ? 29 : 24);
+    s.pattern = i ("pattern", 0, 0, 24);
     s.take.fill (i ("shuffle", 0, 0, 100000));
     if (const auto takes = juce::StringArray::fromTokens (t.getProperty ("takes", "").toString(), " ", ""); takes.size() == Slot::NumParts)
         for (int k = 0; k < Slot::NumParts; ++k) s.take[(size_t) k] = juce::jlimit (0, 100000, takes[k].getIntValue());
@@ -734,7 +573,9 @@ Slot load (const juce::ValueTree& t, bool allowLayer)
     s.evolve = t.getProperty ("evolve", false); s.character = t.getProperty ("character", false); s.pocket = f ("pocket", .5f);
     s.complexity = f ("complexity", .5f); s.intensity = f ("intensity", .62f); s.swing = f ("swing", 0); s.feel = f ("feel", .5f); s.humanize = f ("humanize", .5f);
     s.dynamics = f ("dynamics", .5f); s.ghosts = f ("ghosts", .5f); s.hats = f ("hats", .5f); s.swing8 = t.getProperty ("swing8", false);
-    s.fillEvery = i ("fillEvery", 4, 0, 16); s.fillStart = i ("fillStart", 0, 0, 4); s.fillComplexity = f ("fillComplexity", .5f); s.fillIntensity = f ("fillIntensity", .6f);
+    const int interval = i ("fillEvery", 4, 0, 8);
+    s.fillEvery = interval == 0 ? 0 : clipBars (interval);
+    s.fillStart = i ("fillStart", 0, 0, 4); s.fillComplexity = f ("fillComplexity", .5f); s.fillIntensity = f ("fillIntensity", .6f);
     s.crash = t.getProperty ("crash", true);
     s.hands = (Hands) i ("hands", 0, 0, (int) Hands::Count - 1); s.time = (TimeFeel) i ("time", 1, 0, (int) TimeFeel::Count - 1); s.mutes = (uint8_t) i ("mutes", 0, 0, 63);
     s.ownKick = t.getProperty ("ownKick", false); s.ownSnare = t.getProperty ("ownSnare", false); s.seqBars = i ("seqBars", 1, 1, 2);
@@ -754,41 +595,6 @@ Slot load (const juce::ValueTree& t, bool allowLayer)
             s.layer.muted = (bool) perc.getProperty ("muted", false);
             s.layer.solo = (bool) perc.getProperty ("solo", false);
         }
-    if (const auto lanesTree = t.getChildWithName (tLanes); lanesTree.isValid())   // absent before v6: every lane stays neutral
-    {
-        int l = 0;
-        for (const auto& lane : lanesTree)
-        {
-            if (! lane.hasType (tLane)) continue;
-            if (l >= kLaneCount) break;
-            auto& ln = s.lanes[(size_t) l++];
-            auto lf = [&lane] (const char* k, float d) { return juce::jlimit (0.0f, 1.0f, (float) (double) lane.getProperty (k, d)); };
-            ln.density = lf ("density", 0.5f);
-            ln.accent = lf ("accent", 0.5f);
-            ln.swing = lf ("swing", 0.0f);
-            ln.humanize = lf ("humanize", 0.5f);
-            ln.offsetMs = juce::jlimit (-kLaneOffsetMax, kLaneOffsetMax, (int) lane.getProperty ("offsetMs", 0));
-            ln.pattern = juce::jlimit (0, 3, (int) lane.getProperty ("pattern", 0));
-            ln.bars = juce::jlimit (1, 2, (int) lane.getProperty ("bars", 1));
-            ln.pinned = (bool) lane.getProperty ("pinned", false);
-            ln.pinLength = (double) lane.getProperty ("pinLength", 0.0);
-            laneStepsFromText (lane.getProperty ("steps", "").toString(), ln.steps);
-            for (const auto& f : lane)
-                if (f.hasType (tFrozen))
-                {
-                    Note n;
-                    n.beat = (double) f.getProperty ("b", 0.0);
-                    n.ms = (float) (double) f.getProperty ("ms", 0.0);
-                    n.voice = (uint8_t) juce::jlimit (0, NumVoices - 1, (int) f.getProperty ("v", 0));
-                    n.vel = (uint8_t) juce::jlimit (1, 127, (int) f.getProperty ("vel", 100));
-                    n.alt = (uint8_t) juce::jlimit (0, 255, (int) f.getProperty ("alt", kSilent));   // a voice index, or kSilent
-                    n.percussionLayer = (bool) f.getProperty ("p", false);
-                    n.protectedHit = (bool) f.getProperty ("ph", false);
-                    ln.frozen.push_back (n);
-                }
-            sanitize (ln);      // last word on legality, so a hand-edited file can never wedgie the engine
-        }
-    }
     return s;
 }
 
@@ -912,10 +718,9 @@ juce::String DrmrProcessor::toggleStar()
         readFavorites(); return name + " removed from favorites.";
     }
     const auto& s = current();
-    const auto base = s.session ? sessionLabel (s)
-                                : juce::String (patternDef (s).name) + " - " + genre (s.genre).drummers[(size_t) s.drummer].name;
+    const auto base = juce::String (patternDef (s).name) + " - " + genre (s.genre).drummers[(size_t) s.drummer].name;
     auto name = base;
-    for (int i = 2; starredNames.contains (name, true); ++i) name = base + " " + juce::String (i);
+    for (int i = 2; favorites.exists (name); ++i) name = base + " " + juce::String (i);
     auto t = save (s); t.setProperty ("groove", key, nullptr);
     if (! favorites.save (name, t)) return "Couldn't save favorites here.";
     readFavorites(); return "Starred. Find it under Favorites.";
@@ -924,7 +729,13 @@ juce::String DrmrProcessor::toggleStar()
 bool DrmrProcessor::loadFavorite (const juce::String& name)
 {
     const auto t = favorites.load (name);
-    if (! t.hasType (tSlot)) return false;
+    if (! isStudioSlot (t))
+    {
+        loadError = usesOtherCatalogue (t) ? "This favorite uses Sessions. Open it in the previous version."
+                                           : "Couldn't open that favorite.";
+        return false;
+    }
+    loadError.clear();
     past[(size_t) selected].push_back ({ true, current() });
     edit ([&t] (Slot& s) { const auto n = s.name; s = load (t); s.name = n; });
     return true;
@@ -933,7 +744,7 @@ bool DrmrProcessor::loadFavorite (const juce::String& name)
 juce::ValueTree DrmrProcessor::everything()
 {
     juce::ValueTree root (tRoot);
-    root.setProperty ("version", 6, nullptr);
+    root.setProperty ("version", stateFormat, nullptr);
     {
         const juce::ScopedLock l (stateLock);
         for (const auto& s : slots) root.appendChild (save (s), nullptr);
@@ -941,18 +752,18 @@ juce::ValueTree DrmrProcessor::everything()
         root.setProperty ("selected", automated >= 0 ? automated : selected.load(), nullptr);
         root.appendChild (saveDrums (drums), nullptr);
         root.appendChild (saveArrangement (arrangement), nullptr);
+        root.setProperty ("setup", setupName, nullptr);
+        root.setProperty ("kitName", kitPresetName, nullptr);
     }
     root.setProperty ("on", player.enabled.load(), nullptr);
     root.setProperty ("songOn", player.songOn.load(), nullptr);
     root.setProperty ("mode", player.mode.load(), nullptr);
     root.setProperty ("onBar", player.switchOnBar.load(), nullptr);
     root.setProperty ("base", player.baseNote.load(), nullptr);
-    root.setProperty ("c3", noteNamesC3, nullptr);
-    root.setProperty ("bars", dragBars, nullptr);
+    root.setProperty ("c3", noteNamesC3.load(), nullptr);
+    root.setProperty ("bars", clipBars (dragBars.load()), nullptr);
     root.setProperty ("uiPage", uiPageState.load(), nullptr);
     root.setProperty ("favTab", favTabState.load(), nullptr);
-    root.setProperty ("setup", setupName, nullptr);
-    root.setProperty ("kitName", kitPresetName, nullptr);
     return root;
 }
 
@@ -966,14 +777,23 @@ void DrmrProcessor::getStateInformation (juce::MemoryBlock& block)
     everything().writeToStream (o);
 }
 
-void DrmrProcessor::restore (const juce::ValueTree& root, bool withKit)
+// Establish the automation boundary when the host hands us the project. Any
+// automation that follows it must survive deferred message-thread rendering.
+void DrmrProcessor::beginRestore (const juce::ValueTree& root)
 {
     player.restoring = true;
+    slotFromHost = -1;
+    player.requestSlot = -1;
     player.requestFill = false;
+    player.enabled = (bool) root.getProperty ("on", true);
+}
+
+void DrmrProcessor::restore (const juce::ValueTree& root, bool withKit, bool queued)
+{
+    if (! queued) beginRestore (root);
     player.previewSeek = player.previewEnd = -1.0;
     player.preview = false;
-    slotFromHost.store (-1);   // a host slot change queued before this restore must not land after it: the timer would overwrite `selected` (below, from the blob) with the stale slot
-    const int savedVersion = juce::jlimit (1, 6, (int) root.getProperty ("version", 4));
+    const int savedVersion = (int) root.getProperty ("version", 4);
     const bool withLayer = savedVersion >= 5;   // legacy projects: the percussion layer did not exist yet, so it stays off
     {
         const juce::ScopedLock l (stateLock);
@@ -998,9 +818,9 @@ void DrmrProcessor::restore (const juce::ValueTree& root, bool withKit)
                 drums.velMax = juce::jlimit (drums.velMin + 1, 127, (int) root.getProperty ("velMax", 127));
             }
             player.setKit (viewOf (drums));
+            ++kitVersion;
         }
     }
-    player.enabled = (bool) root.getProperty ("on", true);
     songBefore.reset();
     for (auto& h : past) h.clear();
     player.songStart = (arrangement.startBar - 1) * 4.0;
@@ -1009,63 +829,106 @@ void DrmrProcessor::restore (const juce::ValueTree& root, bool withKit)
     player.mode = juce::jlimit (0, 1, (int) root.getProperty ("mode", 0));
     player.switchOnBar = (bool) root.getProperty ("onBar", true);
     player.baseNote = juce::jlimit (0, 127 - Player::kStopOffset, (int) root.getProperty ("base", 48));
-    noteNamesC3 = root.getProperty ("c3", true);
-    dragBars = juce::jlimit (1, 32, (int) root.getProperty ("bars", 8));
+    noteNamesC3 = (bool) root.getProperty ("c3", true);
+    dragBars = clipBars ((int) root.getProperty ("bars", 8));
     uiPageState = juce::jlimit (0, 3, (int) root.getProperty ("uiPage", 0));   // absent in v3 projects: main page
     favTabState = (bool) root.getProperty ("favTab", false);
 
-    // rendering touches what the screen reads, so it happens on the message thread
-    restored = true;
-    cancelPendingUpdate();
-    handleAsyncUpdate();
+    // Rendering may take a while. Keep host automation received during the render.
+    for (int i = 0; i < kNumSlots; ++i) renderSlot (i);
+    renderSong();
+    setPower (player.enabled);
+    if (const int automated = slotFromHost.exchange (-1); automated >= 0)
+        selected = automated;
+    else
+        syncSlotParameter();
+    player.restoredSlot = selected.load();
+    { const juce::ScopedLock l (stateLock); player.restoring = incoming.isValid(); }
+    ++stateVersion;
+}
+
+void DrmrProcessor::applyState (const juce::ValueTree& root, bool queued)
+{
+    {
+        const juce::ScopedLock l (stateLock);
+        setupName = root.getProperty ("setup").toString();
+        kitPresetName = root.getProperty ("kitName").toString();
+    }
+    restore (root, true, queued);
+}
+
+void DrmrProcessor::bringBack (const juce::ValueTree& root)
+{
+    if (! isRootTree (root)) return;
+    applyState (root);
+    changed();
 }
 
 void DrmrProcessor::setStateInformation (const void* data, int size)
 {
+    if (data == nullptr || size <= 0) return;
     const auto root = juce::ValueTree::readFromData (data, (size_t) size);
-    if (! isRootTree (root)) return;
+    if (! isRootTree (root))
+    {
+        if (root.hasType (tRoot))
+        {
+            incompatibleState = true;
+            ++stateVersion;
+        }
+        return;
+    }
+    incompatibleState = false;
     if (! juce::MessageManager::existsAndIsCurrentThread())
     {
-        { const juce::ScopedLock l (stateLock); player.restoring = true; incoming = root; }
+        { const juce::ScopedLock l (stateLock); beginRestore (root); incoming = root; }
         triggerAsyncUpdate();
         return;
     }
     { const juce::ScopedLock l (stateLock); incoming = {}; }
-    setupName = root.getProperty ("setup").toString();
-    kitPresetName = root.getProperty ("kitName").toString();
-    restore (root, true);
+    applyState (root);
 }
 
 // ---------------------------------------------------------------- presets
 bool DrmrProcessor::saveKit (const juce::String& name)
 {
     if (! kitPresets.save (name, saveDrums (drums))) return false;
-    kitPresetName = name; changed(); return true;
+    setKitPresetName (name); return true;
 }
 bool DrmrProcessor::loadKit (const juce::String& name)
 {
     const auto t = kitPresets.load (name);
     if (! t.hasType (tKit)) return false;
-    kitPresetName = name;
+    setKitPresetName (name);
     editKit ([&t] (Kit& k) { k = loadDrums (t); });
     return true;
 }
 bool DrmrProcessor::saveSetup (const juce::String& name)
 {
-    const auto before = setupName;
-    setupName = name;
-    if (! setups.save (name, everything())) { setupName = before; return false; }
-    ++stateVersion; changed(); return true;
+    auto state = everything();
+    state.setProperty ("setup", name, nullptr);
+    if (! setups.save (name, state)) return false;
+    setSetupName (name);
+    ++stateVersion; return true;
 }
 bool DrmrProcessor::loadSetup (const juce::String& name, bool withKit)
 {
-    const auto t = setups.load (name);
-    if (! isRootTree (t)) return false;
-    setupName = name;
-    if (withKit) kitPresetName = t.getProperty ("kitName").toString();
-    const bool on = player.enabled;
+    auto t = setups.load (name);
+    if (! isRootTree (t))
+    {
+        loadError = "Couldn't open that preset.";
+        for (const auto& child : t)
+            if (child.hasType (tSlot) && usesOtherCatalogue (child))
+            {
+                loadError = "This preset uses Sessions. Open it in the previous version.";
+                break;
+            }
+        return false;
+    }
+    loadError.clear();
+    setSetupName (name);
+    if (withKit) setKitPresetName (t.getProperty ("kitName").toString());
+    t.setProperty ("on", player.enabled.load(), nullptr);
     restore (t, withKit);
-    setPower (on);                  // loading sounds never turns the drummer on or off behind your back
     changed(); return true;
 }
 void DrmrProcessor::loadBuiltInKit (bool pads)
@@ -1094,7 +957,7 @@ void DrmrProcessor::startFresh()
     renderSong();
     player.restoredSlot = 1;
     player.restoring = false;
-    setupName.clear(); select (1, true); ++stateVersion; changed();
+    setSetupName ({}); select (1, true); ++stateVersion;
 }
 
 juce::AudioProcessorEditor* DrmrProcessor::createEditor() { return new DrmrEditor (*this); }

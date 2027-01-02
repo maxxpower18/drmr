@@ -1,9 +1,41 @@
 #include "Presets.h"
+#include <cstdlib>
+
+namespace
+{
+juce::File testRoot;
+}
+
+juce::File PresetFolder::useTemporaryStorageForTests()
+{
+    struct TemporaryStorage
+    {
+        juce::File parent = juce::File::getSpecialLocation (juce::File::tempDirectory);
+        juce::File root = parent.getChildFile ("DRMR-test-" + juce::Uuid().toString());
+
+        TemporaryStorage()
+        {
+            // Fail closed. A test must never fall back to the musician's preset folder.
+            if (! parent.isDirectory() || root.exists() || root.createDirectory().failed()) std::abort();
+        }
+        ~TemporaryStorage()
+        {
+            if (root.getParentDirectory() == parent && root.getFileName().startsWith ("DRMR-test-")
+                && ! root.isSymbolicLink())
+                root.deleteRecursively();
+        }
+    };
+    static const TemporaryStorage storage;
+    testRoot = storage.root;
+    return testRoot;
+}
 
 PresetFolder::PresetFolder (const juce::String& folder, const juce::String& extension) : ext (extension)
 {
-    auto base = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory);
-    dir = base.getChildFile ("DRMR").getChildFile (folder);
+    const auto base = testRoot == juce::File()
+        ? juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("DRMR")
+        : testRoot;
+    dir = base.getChildFile (folder);
     dir.createDirectory();
 }
 
@@ -31,10 +63,12 @@ juce::StringArray PresetFolder::names() const
 
 bool PresetFolder::save (const juce::String& name, const juce::ValueTree& tree) const
 {
-    dir.createDirectory();
+    if (name.trim().isEmpty() || ! tree.isValid() || dir.createDirectory().failed()) return false;
     juce::XmlElement x ("PRESET");
     x.setAttribute ("name", name);
-    if (auto body = tree.createXml()) x.addChildElement (body.release());
+    auto body = tree.createXml();
+    if (body == nullptr) return false;
+    x.addChildElement (body.release());
     auto f = find (name);
     if (! f.existsAsFile())
     {
@@ -43,7 +77,7 @@ bool PresetFolder::save (const juce::String& name, const juce::ValueTree& tree) 
     }
     // Written to a temp file in the same folder, then swapped over the old one (a plain rename on
     // iOS/macOS), so a crash mid-save can never leave half a preset: the old file survives untouched.
-    auto temp = dir.getNonexistentChildFile (f.getFileNameWithoutExtension() + ".tmp", f.getFileExtension(), false);
+    const auto temp = dir.getChildFile (juce::Uuid().toString() + ".tmp");
     if (! x.writeTo (temp)) { temp.deleteFile(); return false; }
     if (! temp.replaceFileIn (f)) { temp.deleteFile(); return false; }
     return true;

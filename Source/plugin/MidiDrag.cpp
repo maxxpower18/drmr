@@ -11,7 +11,8 @@ struct MidiDrag::Native : juce::MouseListener
         if (! dragging && e.getDistanceFromDragStart() > 6 && o.makeFile)
         {
             dragging = true;
-            juce::DragAndDropContainer::performExternalDragDropOfFiles ({ o.makeFile().getFullPathName() }, false, &o);
+            if (const auto file = o.makeFile(); file.existsAsFile())
+                juce::DragAndDropContainer::performExternalDragDropOfFiles ({ file.getFullPathName() }, false, &o);
         }
     }
 };

@@ -1,4 +1,4 @@
-# DRMR 1.1
+# DRMR 1.2
 
 DRMR is a MIDI drummer for iPad. Open the standalone app to audition grooves with its preview kit, or put the AUv3 MIDI effect before a drum sampler in your host. The host supplies tempo and transport. The sampler supplies the sounds.
 
@@ -8,23 +8,18 @@ The builds branch updates after all checks pass on main. The IPA requires signin
 
 ## Try a verse and chorus
 
-1. Pick **Verse 1** and leave the library on **Studio**. Choose a drummer and a groove. Move the XY pad right for more activity or up for more intensity.
-2. Pick **Chorus 1**, switch to **Sessions** above the genre grid, and choose Rock, Ash and First Light. Open **Touch** to enable four-pass evolution. Try another fill style and compare passes A through D.
-3. Use **+ Perc** for a second player. Try **Leave space** so the percussion responds to the main drummer. Open **Lanes** and pin the kick before shuffling.
-4. Open **Song** to combine the two slots. Use **Shape** for a ramp into the chorus. Drag the song handle to the host for a single MIDI clip.
+1. Select **Verse 1**, pick a genre, drummer and groove, then tap **Preview**. Move the pad right for more activity or up for more intensity. Double-tap the pad to return home.
+2. Select **Chorus 1** and choose a busier groove. Set **Fill every (bars)** to **4**. You can switch fills **Off** or schedule one every **1, 2, 4 or 8 bars**. Tap **Fill** to request one during playback.
+3. Open **Percussion**, tap **Percussion is off** to enable the second player, then try **Leave space**. Tap **Close** to return to the pad.
+4. Open **Song** and tap Verse 1 and Chorus 1 in order. Set their lengths and drag the song to a track.
 
-## Two libraries, one performance
+## Studio grooves and slots
 
-| Library | Players | Written scores | Choices per player | Playable selections |
-| --- | ---: | ---: | ---: | ---: |
-| Studio | 36 | 540 | 25 | 900 |
-| Sessions | 39 | 780 | 30 | 1,170 |
+DRMR 1.2 uses Studio for all 20 slots. Choose from 12 genres and 36 drummers. Each drummer plays 15 genre grooves and 10 personal patterns. The engine supports 4/4, 3/4, 6/8 and 12/8.
 
-A selection pairs a drummer with a score. Some scores are shared within a genre. Each of the 20 slots remembers its library. Both libraries feed the same kit, lane editor, percussion layer, arrangement, MIDI scheduler and export.
+**Drummer to all** asks before applying the selected genre and drummer to all 20 slots. **Cancel** leaves the project alone. **Apply to all slots** keeps each slot’s pattern number, so a new drummer or genre may play a different groove. Slots that change drummer or genre start with fresh takes. Applying this change clears shuffle history for all slots. Slot names, locks, mutes, kick and snare steps, settings and percussion layers stay in place.
 
-**Studio** uses the DRMXR 3 engine. Its native grooves and fills support 4/4, 3/4, 6/8 and 12/8. **Touch → Evolve** keeps the first 16 bars and varies touch and timing over the next 16. Choose a 32-bar export to capture both passes.
-
-**Sessions** uses DR4MM3R 1.8.1’s two-bar scores, individual player profiles and original fill engine. Its written 4/4 scores adapt to the other supported meters. **Touch → Evolve** plays four 4-bar passes over 16 bars. Under **Pass**, choose a letter to repeat that interpretation or return to Automatic. This chooses variation, while **Pin** captures exact lane events. **Fill style** offers Auto and 18 orchestrations. Sessions fills occupy up to the last two beats of a bar. Longer transition windows retain the groove before the fill.
+**Opening older work.** Earlier Studio-only projects, presets and favorites load with lane edits and pins ignored. Older fill intervals and slot export lengths above eight bars become eight. Open Sessions favorites and any project or preset containing Sessions slots, including mixed projects, in the previous version. Export the MIDI there to keep the original performance.
 
 ## Song
 
@@ -41,57 +36,44 @@ The timeline’s **+** and **−** zoom around the selected part. Drag the scrol
 
 To hear the groove until the last eighth note of bar 4, set Pre-Chorus to three bars plus 3.5 beats. Set the following **Fill only** section to half a beat with **Silence** at zero. The chorus still starts at bar 5.
 
-Each section can span up to 64 bars and the song holds up to 48 sections. A fill occupies at most one bar and always ends at the section boundary. The rest of that section is silent. Both libraries use the same standalone fill generator here. Groove lanes, pins, slot mutes and the percussion layer apply to groove sections. A transition takes over the preceding groove’s automatic exit fill. **Ending** adds a separate final bar for **One hit** or **Big finish**. Choose **None** to stop at the last section boundary.
+A song holds up to 48 sections of up to 64 bars each. A **Fill only** section ends with up to one bar of fill and replaces the preceding groove’s automatic exit fill. **Ending** adds a final bar for **One hit** or **Big finish**. Choose **None** to end at the section boundary.
 
-On a groove, **Shape** adjusts energy and density by up to 50 percentage points. **Percussion enters** controls when the second player joins. **Ramp** eases the change over 1, 2, 4 or 8 bars. **Fill in last** assigns the final 1–4 beats to the slot’s own fill engine. Drag the song to your host for a single MIDI clip, or enable **Play with my project** and set the starting bar. Tap **Song** again or **Done** to close the builder.
+Select a groove and open **Shape** to adjust energy and density, set **Percussion enters**, or **Ramp** over 1, 2, 4 or 8 bars. **Fill in last** reserves the last 1–4 beats for a fill. Enable **Play with my project** and choose a start bar to follow your host. Tap **Done** to close Song.
 
-## Controls
+## Editing a slot
 
-- **Editing a favorite** leaves the original intact. Change its settings and tap the star to update a matching variation or save a new one. Tap a filled star and choose Remove to delete it.
+- **Shuffle** varies unlocked parts. Tap **Back** or hold **Shuffle** to return to an earlier take. Kick and snare have separate locks. Hats and cymbals share a lock, as do toms and percussion.
+- Tap a part’s name to mute it or the triangle to hear it. Tap steps in the kick and snare rows to write your own hits. Tap high for accents, low for soft notes, or tap the same level again to remove a hit. Tap the **1-bar loop** label to switch to two bars. **Clear** empties the row and **Reset** restores the drummer’s part.
+- **Percussion** adds Layla, Liv or Min to the current slot. Pick a pattern and choose **Independent**, **Leave space** or **Answer**. Adjust **Density** and **Intensity**. **New take** varies the rhythm. **Mute** silences the layer and **Solo** lets you hear its response to the main groove. Amber dots mark slots with percussion enabled. Tap **Perc on** to reopen the controls.
+- Tap the star to save a groove. **Favorites** recalls it in any slot. **Presets** saves the complete setup and lets you load it with or without the kit map. The standalone app and plugin have separate preset lists.
+- Outside Song, tap slots live or switch them with MIDI notes. **Kit map** sets the first slot key and switch timing. **Stop** immediately silences all notes. Tap a slot to restart.
 
-- **Slots**: 20 grooves with names. Keys C2 to G3 switch between them (G#3 = fill, A3 = stop). Arrange a song with a MIDI clip of slot notes, or tap slots live; a tapped slot waits for the next bar. The selected slot is outlined, and the slot currently playing fills up with its progress.
-- **Stop**: the header **Stop** button is a panic button — all notes off, immediately (your own notes passing through included, and the built-in preview kit in the standalone app), and the drummer stays stopped until you tap a slot (or the host loops/jumps). That holds in Song mode too, and a slot tap or preview jump made just *before* Stop cannot restart it. Use it when things get away from you live. Host all-notes-off (CC 120/123) now does the same.
-- **Shuffle**: a new variation of the same groove by the same drummer. **Back** returns to the ones before — **long-pressing Shuffle** (about 0.6 s, fired while you are still holding it; the button brightens) does the same as Back, and a plain short tap shuffles on release as usual. If everything left is locked, muted, or replaced by your own kick/snare steps, Shuffle tells you there is nothing audible left to change instead of silently "shuffling" silence. Close the **padlock** on a part to keep it while the rest is shuffled (hats and cymbals share one, so do toms and perc).
-- **Star**: keeps the groove as you hear it, with its shuffle, pad and knob settings. **Favorites** lists them; tap one to put it in the current slot of any project. Favorites are one tap away in the patterns area, and which of Grooves/Favorites you left open is remembered.
-- **Pad**: right is busier, left is simpler. Up is louder and looser (hats open up), down is softer and tighter (hats close, crashes become rides, accents drop more than ghost notes). The small plus (+) marks the groove’s home position. Double-tap the XY pad to return there. The knobs below shape swing, feel, humanize, dynamics, ghost notes, hats and fills.
-- **Your own kick and snare**: tap steps in the Kick or Snare row. High in the step is an accent, low is soft. The drummer keeps playing everything else.
-- **Mute** a part by tapping its name; tap the triangle to hear that drum.
-- **Percussion layer**: tap **+ Perc** in the head band above the knobs and the layer editor replaces the pad/knobs panel — the layer does not start yet. Tap **Percussion is off** in the editor to switch the layer on for the current slot; while it plays, the head-band button reads **Perc on** (and **Close** while the editor is open). Tapping **Close** brings the pad/knobs straight back and leaves the layer exactly as it is — it never switches anything off. The editor offers: **Second player** — **Layla** (darbuka and riq), **Liv** (frame drum) or **Min** (janggu); **Layer pattern** 1–3, three original grooves written for this plugin, each player's take in their own spirit but not transcriptions of traditional rhythms (Layla: dum-tek figures with the riq out of the way; Liv: mallet tone against the stick; Min: buk and chae breathing in turn); **With the drums** (the interaction mode, below); **Density** (thins soft strokes first, accents keep the skeleton) and **Intensity** (overall velocity); **Percussion on/off**, **Mute**, **Solo**, and **New take** for a fresh deterministic variation of the same pattern. Slots carrying the layer show an amber dot; the layer's notes read amber in the groove view and in exported MIDI they are just notes on the same channel. Each layer rides with its slot: it is carried through fills, song sections and Evolve automatically, and the star and presets keep it with everything else.
-  - **With the drums — Independent**: the pattern plays as written, thinned only by Density.
-  - **Leave space**: a strike that would land on or right beside a loud primary attack is not simply dropped — it moves to the nearest free 16th in the same bar and lands there as a soft offbeat ornament; if there is no free 16th, or a fill or stop leaves no room, the stroke yields. The main drummer's accents always poke through.
-  - **Answer**: leave space, plus in every fourth bar and the passage's last bar the layer plays only where the primary is sparse: each surviving empty half beat gets at most one answer strike, off the beat half the time.
-  The layer is generated after the main drummer and only ever appends notes — it never edits, moves or removes a primary note, and if both strike the same drum at the same moment the layer yields. **Solo** isolates the mixed layer: it is still generated against the full groove — Leave space and Answer keep listening to the primary, and fills, a Lead ending, mutes and collisions still apply — and only afterwards are the primary notes stripped away, so you hear exactly the layer the mix heard (with no automatic crash or kick on top). It is not an override. The slot's **Perc** mute silences the whole layer; muting any other piece also hushes the layer's strikes that live on that piece. The layer plays drums every basic kit already has (kick, toms, rim, hats), so it is audible without kit-map changes and never touches your channel setup.
-- **Lanes**: the **Lanes** button next to **+ Perc** in the head band opens the lane editor for the selected slot — one lane at a time: Kick, Snare, Hats, Cymbals, Toms, Perc and the percussion layer (where it can switch the layer on or off). The grid shows what the drummer actually plays — dot size is loudness, a dash is a rest — over a **Shape** tab and a **Steps** tab. Steps are 16 per bar in 4/4, 12 in native meters, one or two bars shown. A lane left untouched changes nothing, so the groove plays exactly as written.
-  - **Shape** trims the lane: **Density**, **Accent** and **Human** are trims around centre (**as written** at centre, ±50 at the stops), **Swing** adds 0–100 % on top of the groove's own swing, **Time** leans the whole lane up to ±30 ms. **Pattern** reshapes the lane — Generated, Sparse, Driving or Syncopated — and **Bars** stretches its phrase to one or two bars. **Mute** silences the lane (the grid dims).
-  - **Steps** override individual cells: tap a step to select it, tap it again to flip between sounding and rest, or pick **Inherit / Rest / Hit**. Then **Velocity** (inherit, or 1–127, ±4 per tap), **Chance** (0–100 %), **Timing** (±40 ms), **Repeats** (x1–x4, a roll spread across the cell), **Flam**, and **Voice** (Auto, or one specific drum that belongs to this lane). Overridden steps read amber in the grid.
-  - **Pin** freezes the lane exactly as it is sounding and replays it verbatim for the whole performance, every other edit on that lane ignored and the drummer's automatic kick/crash additions on it held back; tap it again (**Pinned**) to release the lane back to the living groove. It differs from Shuffle's padlock, which protects *written* parts from reshuffling — a pin captures *played* notes. While a lane is pinned, shaping, step edits, Clear, A/B and Undo are off; Mute still works.
-  - **A** and **B** each store a copy of the lane's shape and steps, and **Swap** exchanges the live lane with the stored side; **Undo** steps back the lane's recent changes. Both live in the editor panel, not in the slot, so they are gone when the editor closes. The lane's own shape, steps and pins *are* part of the slot, so Copy/Paste, favorites and presets carry them.
-  - **Shared-note conflicts**: when two lanes of the slot land on the same drum at nearly the same moment — for example a pinned lane crossing the generated kick — the lane editor header shows an amber **Shared-note conflicts** chip, and a warning banner appears when you start a MIDI drag. Open Lanes to rest one lane down or release a pin until the chip clears.
-- **Drag**: next to the logo. Choose how many bars, then hold the teal bar and drag it to a track. Tap it to share the file instead. What the drag hands over is set by **Export: All / Export: Drums / Export: Perc** next to it — see **Exporting the percussion layer** below.
-- **Drummer off**: once your clips are on the track, switch the drummer off. Your own MIDI then plays straight through to the sampler.
-- **Kit map**: nine basic drums. Pick one, tap pads until you hear it, then Next drum. Under **Extras** you can add up to eight more: name it, choose what it plays, tap its pad, switch it on or off. Parts for drums you don't have move to the nearest one you do. **Loudness** evens out a drum that is too loud or too quiet in your sampler; turning it up lifts soft hits the most, so accents keep their room. Save as many kit maps as you like.
-- **Reset balance** restores the nine basic drums’ factory trims and the initial MIDI velocity range of 8–122. It keeps your note assignments, MIDI channel and extras.
-- **Presets**: a snapshot of everything, or everything but the kit map when loading. The loaded preset's name shows on the **Presets** button in the header.
-- **Reopening**: DRMR remembers your last page (main / kit map / presets / song), genre, drummer, slot and Favorites tab inside each project, so the screen comes back as you left it.
+## Match your sampler in Kit map
 
-### Exporting the percussion layer
+Open **Kit map**, select one of the nine basic drums, then tap its MIDI pad or turn on **MIDI learn** and play the note your sampler uses. **Hear it** auditions three velocities. Use the trim to balance that drum. **Reset balance** restores the main drum trims and velocity range. Tap **Save new** to keep the map.
 
-**Export: All** next to the drag bar offers *Everything: drums + percussion*, *Drums only* or *Percussion layer only*. Each choice writes its own single-track MIDI clip — same length, same playing meter, same kit channel, never a multitrack file and never separate channels; the clip's name carries the part (`Drums` or ` Perc`). **Drums only** hands over the primary drummer's notes — the kit's built-in percussion (hats, cymbals, toms and all) included — with none of the added layer's strikes. **Percussion layer only** hands over just the added layer's notes. The whole-song drag honours the same choice. What you drag is what you heard: lane edits and pins are part of the rendered performance, so the clip matches. If two lanes of the slot share a drum, a banner appears as the drag starts — check **Lanes** before exporting. If you want the two players on separate tracks in your DAW, export twice and drop one clip on each track; both clips share the kit channel, so point each track's sampler at that channel.
+Under **Extras**, tap **Add a drum** and name it. You can add up to eight sounds. DRMR suggests a part from the name. Check the part under the drum’s name or tap **Choose part** to change it. Assign the MIDI note your sampler uses and check that the extra is on. Changing the part keeps its pad assignment.
 
-Presets, kit maps and favorites are stored with the plugin on the iPad (`DRMR` app-data folder), so every project sees them. Sideloading again over the top keeps them; deleting the app deletes them. Each project also saves its own copy of the full set-up. The standalone app keeps a separate list.
+The four **Perc** parts work with the **Percussion** genre and the optional percussion layer. Mapping a stroke sends it to the extra’s pad instead of its usual drum. For example, map **Darbuka doum** and **Darbuka tek** to two different MIDI pads. Each unmapped stroke keeps its original kit sound and uses the usual substitute if needed.
 
-### Keyboard shortcuts (external keyboard, editor focused)
+| Part | Stroke | Example name |
+| --- | --- | --- |
+| Perc low | Bass or low drum | Darbuka doum |
+| Perc open | Open or high tone | Conga open |
+| Perc rim | Rim or slap | Darbuka tek |
+| Perc time | Timekeeping | Riq |
 
-Only active while the DRMR editor has keyboard focus, and never while you're typing in a name sheet, MIDI-learn is listening, or Cmd/Ctrl/Alt is held — so they don't fight your host's transport. Letters work shifted or not (`S` as well as `s`); a shortcut that cannot do anything right now (Fill while the drummer is off, an arrow at the first/last slot) is left alone rather than swallowed, and `S` explains itself with the same message as the Shuffle button when there is nothing left to shuffle:
+**Shaker** and **Tambourine** default to their written parts. They sound when the groove calls for them. For a steady pulse, choose **Every beat**, **8th notes**, **Off-beats** or **16th notes** explicitly.
 
-| Key | Action |
-| --- | --- |
-| `←` `→` (also `↑` `↓`) | Previous / next slot |
-| `F` | Fill now |
-| `D` | Drummer on/off |
-| `S` | Shuffle |
-| `P` | Stop (panic, all notes off) |
+## Export MIDI
 
+Choose **1, 2, 4 or 8 bars** for the current slot. Drag the teal bar to a host track or tap it to share the file. In **Song**, the drag exports the whole arrangement, including long sections, transitions and the ending.
+
+**Export: All** combines both players. **Drums only** includes the main drummer, including any main percussion groove. **Percussion layer only** exports the second player. To put them on separate tracks, export once per player. Both clips use the kit’s MIDI channel.
+
+## Keyboard shortcuts
+
+With the editor focused, use the arrows to change slots, **F** for a fill, **D** to switch the drummer on or off, **S** to shuffle and **P** to stop. Shortcuts pause while naming items or learning MIDI.
 
 ## Development
 

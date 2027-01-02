@@ -8,6 +8,7 @@
 #import <UIKit/UIKit.h>
 #include <atomic>
 #include <vector>
+#include <cmath>
 
 static AUAudioUnit* unit;
 static std::atomic<int> noteOns { 0 }, noteOffs { 0 }, lowVel { 0 }, highVel { 0 };
@@ -69,11 +70,13 @@ static void say (NSString* s) { fprintf (stderr, "SIMHOST %s\n", s.UTF8String); 
     const UInt32 ch = unit.outputBusses.count > 0 ? unit.outputBusses[0].format.channelCount : 2;
 
     // the three host parameters, found by name (JUCE identifiers are just their indexes: on=0, slot=1, fill=2)
+    AUParameter* powerParam = nil;
     AUParameter* fillParam = nil;
     AUParameter* slotParam = nil;
     for (AUParameter* prm in unit.parameterTree.allParameters)
     {
         say ([NSString stringWithFormat: @"param id=%@ name=%@", prm.identifier, prm.displayName]);
+        if ([prm.identifier isEqualToString: @"0"] || [prm.displayName isEqualToString: @"Drummer On"]) powerParam = prm;
         if ([prm.identifier isEqualToString: @"2"] || [prm.displayName rangeOfString: @"Fill" options: NSCaseInsensitiveSearch].location != NSNotFound) fillParam = prm;
         if ([prm.identifier isEqualToString: @"1"] || [prm.displayName isEqualToString: @"Slot"]) slotParam = prm;
     }
@@ -182,7 +185,8 @@ static void say (NSString* s) { fprintf (stderr, "SIMHOST %s\n", s.UTF8String); 
         }
     }
 
-    const BOOL exercised = fillSent && fillOffSent && tempoChanged && slotSent && slotOffSent && fillParam != nil && slotParam != nil && scheduleMidi != nil;
+    const BOOL slotRestored = slotParam != nil && std::abs (slotParam.value - slotBefore) < 0.001f;
+    const BOOL exercised = powerParam != nil && slotRestored && fillSent && fillOffSent && tempoChanged && slotSent && slotOffSent && fillParam != nil && slotParam != nil && scheduleMidi != nil;
     const BOOL notesBalanced = noteOns.load() > 60 && noteOffs.load() == noteOns.load();
     const BOOL pass = worst == noErr && exercised && notesBalanced && stateEqual;
 

@@ -1,4 +1,5 @@
-DRMR 1.0 combines the following projects by maxxpower18.
+DRMR 1.2 uses the Studio engine. The following projects by maxxpower18
+are part of its development history.
 
 DRMXR 3.0, commit 5ef65344131ce50f5a4ab317d4d56bb8b1f167fb
 https://github.com/maxxpower18/drmxr
@@ -8,13 +9,14 @@ https://github.com/maxxpower18/drm3r (e88c139).
 
 DR4MM3R 1.8.1, commit edd167d0fb7e30b1448c48da03bb6058824a3960
 https://github.com/maxxpower18/dr4mm3r
-Sessions score library, performance engine, player profiles and fill generation
-in Source/engine/session, integrated at the repository owner's request.
+Earlier DRMR releases integrated this project's Sessions scores, player
+profiles, performance engine and fills at the repository owner's request.
+DRMR 1.2 removes the Sessions catalogue and playback engine.
 
 Third-party components:
 - JUCE framework (pinned at 9.0.7 in CMakeLists.txt, fetched at build time).
   JUCE is dual-licensed: GPLv3, or a commercial license from JUCE Ltd. If you
-  distribute DRMXR binaries, you are responsible for holding an appropriate
+  distribute DRMR binaries, you are responsible for holding an appropriate
   JUCE license (or complying with the GPLv3 terms for the combined work).
   See https://github.com/juce-framework/JUCE/blob/master/LICENSE.md
 - Fonts: Big Shoulders Display and Barlow, under the SIL Open Font License

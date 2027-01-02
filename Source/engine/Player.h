@@ -11,8 +11,6 @@ struct SlotAudio
 {
     Performance main, fill;
     uint8_t mutes = 0;
-    uint8_t pinnedMask = 0;             // bit per lane: 0..5 the pieces (kick, snare, hats, cymbals, toms, perc), 6 the percussion layer.
-                                        // A pinned lane owns its drums: the automatic post-fill crash/kick stands down on them.
     bool crash = true;
     bool layerSolo = false;             // the slot's percussion layer is soloed: no automatic crash/kick on top
     uint8_t cachedProtection = 0;       // bit 0 main / bit 1 fill: does the performance keep a protected hit.
@@ -147,7 +145,7 @@ private:
     KitView kit;
     std::array<int64_t, 128> noteStart {};
     int64_t clock = 0;
-    std::array<int64_t, NumVoices> lastPlayed {};
+    std::array<int64_t, routedVoiceCount> lastPlayed {};
 };
 
 // Standard MIDI file (type 0, 960 ticks per quarter) of the first `bars` bars

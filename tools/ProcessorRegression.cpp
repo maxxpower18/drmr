@@ -1,15 +1,21 @@
 // Exercise the actual JUCE MIDI wrapper, independently of UI gestures.
 #include "../Source/plugin/Processor.h"
+#include <algorithm>
 #include <cstdio>
 #include <cstdint>
 #include <cmath>
 #include <functional>
 #include <set>
+#include <thread>
 #include <vector>
 
 // The render timer is private and normally driven by the message thread, so the test
 // invokes the real timerCallback() itself: deterministic, no sleeps, no public API.
-struct DrmrPump { static void pump (DrmrProcessor& p) { p.timerCallback(); } };
+struct DrmrPump
+{
+    static void pump (DrmrProcessor& p) { p.timerCallback(); }
+    static void deliver (DrmrProcessor& p) { p.handleUpdateNowIfNeeded(); }
+};
 
 namespace
 {
@@ -94,6 +100,54 @@ juce::ValueTree nthSlot (const juce::ValueTree& root, int n)
 int main()
 {
     juce::ScopedJuceInitialiser_GUI gui;
+    PresetFolder::useTemporaryStorageForTests();
+    // A later hat stroke should begin choking the first hat at its own timestamp,
+    // independent of whether the host divides this segment in two.
+    {
+        constexpr int split = 768, count = 2048;
+        auto renderHats = [] (bool splitBlock)
+        {
+            PreviewKit kit;
+            kit.prepare (48000);
+            juce::AudioBuffer<float> buffer (2, count);
+            buffer.clear();
+            kit.beginSegment (false);
+            kit.hit (drm::HatOpen, 127, 0);
+            if (splitBlock)
+            {
+                kit.render (buffer, 0, split);
+                kit.beginSegment (false);
+                kit.hit (drm::HatClosed, 100, 0);
+                kit.render (buffer, split, count - split);
+            }
+            else
+            {
+                kit.hit (drm::HatClosed, 100, split);
+                kit.render (buffer, 0, count);
+            }
+            return buffer;
+        };
+        const auto single = renderHats (false);
+        const auto divided = renderHats (true);
+        bool equal = single.getMagnitude (0, split) > 0.001f && single.getMagnitude (split, count - split) > 0.001f;
+        for (int channel = 0; channel < 2; ++channel)
+            for (int i = 0; i < count; ++i)
+                equal = equal && std::abs (single.getSample (channel, i) - divided.getSample (channel, i)) < 1.0e-6f;
+        check (equal, "A late closed hat chokes at the same sample across block boundaries");
+
+        PreviewKit kit;
+        kit.prepare (48000);
+        juce::AudioBuffer<float> stacked (2, count);
+        stacked.clear();
+        kit.beginSegment (false);
+        for (int i = 0; i < 40; ++i) kit.hit (drm::Kick, 127, 0);
+        kit.render (stacked, 0, count);
+        bool bounded = stacked.getMagnitude (0, count) > 0.9f;
+        for (int channel = 0; channel < 2; ++channel)
+            for (int i = 0; i < count; ++i)
+                bounded = bounded && std::abs (stacked.getSample (channel, i)) <= 1.0f;
+        check (bounded, "Loud stacked hits stay within full scale in the standalone kit");
+    }
     DrmrProcessor p;
     const auto hasDefaultBalance = [] (const drm::Kit& k)
     {
@@ -138,6 +192,9 @@ int main()
     auto* slot = p.getParameters()[1];
     slot->setValueNotifyingHost (4.0f / (drm::kNumSlots - 1));
     slot->setValueNotifyingHost (1.0f / (drm::kNumSlots - 1));
+    check (p.getParameters().size() == 3 && p.getParameters()[0]->getName (32) == "Drummer On"
+        && slot->getName (32) == "Slot" && p.getParameters()[2]->getName (32) == "Fill Now",
+        "Host automation retains power, slot and fill in their original order");
     check (p.player.requestSlot == 1 && (int) p.snapshot().getProperty ("selected") == 1, "Rapid A-B-A automation survives before timer");
 
     p.setPower (true);
@@ -156,6 +213,20 @@ int main()
     p.processBlock (audio, midi);
     check (p.player.playingSlot == 3, "Restored song is ready in the first callback");
 
+    std::thread ([&]
+    {
+        p.setStateInformation (saved.getData(), (int) saved.getSize());
+        slot->setValueNotifyingHost (5.0f / (drm::kNumSlots - 1));
+        p.getParameters()[0]->setValueNotifyingHost (0.0f);
+    }).join();
+    DrmrPump::pump (p);
+    DrmrPump::deliver (p);
+    check (! p.power() && p.selectedSlot() == 5 && p.player.restoredSlot == 5 && ! p.player.restoring,
+           "Host automation after queued recall takes precedence over saved parameters");
+    p.setStateInformation (saved.getData(), (int) saved.getSize());
+    check (p.power() && p.selectedSlot() == 1 && p.player.restoredSlot == 1,
+           "A subsequent recall resets stale host automation");
+
     // ---------------------------------------------------------------- percussion layer: persistence
     p.editSlot (11, [] (drm::Slot& s)
     {
@@ -168,7 +239,7 @@ int main()
     juce::MemoryBlock layerBlob;
     p.getStateInformation (layerBlob);
     const auto layerTree = juce::ValueTree::readFromData (layerBlob.getData(), layerBlob.getSize());
-    check ((int) layerTree.getProperty ("version") == 6, "Projects save as version 6");
+    check ((int) layerTree.getProperty ("version") == 7, "Projects save as version 7");
     check ((bool) nthSlot (layerTree, 11).getChildWithName ("PERC").getProperty ("on")
         && (int) nthSlot (layerTree, 11).getChildWithName ("PERC").getProperty ("take") == 12345,
         "The layer persists as an optional child of its slot");
@@ -352,46 +423,36 @@ int main()
         "Percussion keeps only the tagged notes, in order");
     check (drumPart.lengthBeats == 16.0 && percPart.lengthBeats == 16.0, "Split clips keep the full length");
 
-    // ---------------------------------------------------------------- pins, lane edits and section shaping round-trip
     p.select (0, false);
-    const drm::Performance shown = p.performance (0);
-    p.editSlot (0, [&] (drm::Slot& s)
+    p.editSlot (0, [] (drm::Slot& s)
     {
-        drm::pinLane (s, 0, shown);
-        s.lanes[0].steps[0].velocity = 0;
-        s.lanes[1].steps[1].velocity = 110;
-        s.lanes[1].steps[1].offsetMs = -20;
-        s.lanes[1].steps[1].repeats = 2;
-        s.lanes[2].accent = 0.8f;
-        s.lanes[2].swing = 0.25f;
-        s.lanes[3].density = 0.7f;
-        s.lanes[3].bars = 2;
+        s.ownKick = s.ownSnare = true;
+        s.seqBars = 2;
+        s.kickSteps[0] = 3;
+        s.snareSteps[28] = 2;
+        s.mutes = 4;
+        s.locks = 9;
     });
-    check (p.slot (0).lanes[0].pinned && ! p.slot (0).lanes[0].frozen.empty(), "Pinning snapshots the slot's rendered lane");
     p.editSong ([] (drm::Song& song) { song.sections = { { 1, 4, drm::Lead::Straight, 25, -40, 2, 4, 2 } }; });
-    juce::MemoryBlock pinBlob;
-    p.getStateInformation (pinBlob);
-    p.editSlot (0, [] (drm::Slot& s) { s.lanes = {}; });
+    juce::MemoryBlock stepBlob;
+    p.getStateInformation (stepBlob);
+    p.editSlot (0, [] (drm::Slot& s) { s = {}; });
     p.editSong ([] (drm::Song& song) { song.sections.clear(); });
-    p.setStateInformation (pinBlob.getData(), (int) pinBlob.getSize());
+    p.setStateInformation (stepBlob.getData(), (int) stepBlob.getSize());
     const auto& back = p.slot (0);
-    check (back.lanes[0].pinned && ! back.lanes[0].frozen.empty() && back.lanes[0].steps[0].velocity == 0,
-        "A pinned lane and its manual steps round-trip");
-    check (back.lanes[1].steps[1].velocity == 110 && back.lanes[1].steps[1].offsetMs == -20
-        && back.lanes[1].steps[1].repeats == 2 && std::abs (back.lanes[2].accent - 0.8f) < 1e-4f
-        && std::abs (back.lanes[2].swing - 0.25f) < 1e-4f && std::abs (back.lanes[3].density - 0.7f) < 1e-4f
-        && back.lanes[3].bars == 2,
-        "Every lane edit round-trips on its own lane");
+    check (back.ownKick && back.ownSnare && back.seqBars == 2 && back.kickSteps[0] == 3
+        && back.snareSteps[28] == 2 && back.mutes == 4 && back.locks == 9,
+        "Independent kick and snare steps, mutes and locks survive recall");
     const auto& section = p.song().sections[(size_t) 0];
     check (section.slot == 1 && section.bars == 4 && section.energy == 25 && section.density == -40
         && section.entry == 2 && section.ramp == 4 && section.transition == 2,
         "Section shaping round-trips");
-    const auto pinnedFile = bytesOf (p.writeMidi (0, 4));
-    const auto pinnedInfo = inspect (pinnedFile);
-    check (pinnedInfo.valid && pinnedInfo.tracks == 1 && pinnedInfo.channels.size() == 1 && pinnedInfo.noteOns > 0,
-        "A pinned groove exports as one track on the kit channel");
+    const auto stepFile = bytesOf (p.writeMidi (0, 4));
+    const auto stepInfo = inspect (stepFile);
+    check (stepInfo.valid && stepInfo.tracks == 1 && stepInfo.channels.size() == 1 && stepInfo.noteOns > 0,
+        "A programmed groove exports as one track on the kit channel");
 
-    // ---------------------------------------------------------------- native grid meter and shared-note conflicts
+    // ---------------------------------------------------------------- native grid meter
     midi.clear();
     p.hostTimeNum = 3; p.hostTimeDen = 4;
     p.processBlock (audio, midi);
@@ -412,12 +473,6 @@ int main()
     p.hostTimeNum = 4; p.hostTimeDen = 4;
     p.processBlock (audio, midi);
     DrmrPump::pump (p);
-    check (! p.hasCollisions(), "A plain kit and groove share no notes");
-    p.editKit ([] (drm::Kit& k) { k.extras[0] = { "Sub", true, 36, drm::guessRole ("sub") }; });
-    check (p.hasCollisions(), "A layer drum on the kick's own note is a shared-note conflict");
-    p.editKit ([] (drm::Kit& k) { k.extras[0].on = false; });
-    check (! p.hasCollisions(), "Switching the conflicting drum off clears it");
-
     // ---------------------------------------------------------------- kit balance and project recall
     p.editKit ([] (drm::Kit& k)
     {
@@ -460,42 +515,74 @@ int main()
         check (p.kit().channel == manual.channel && p.kit().extras[0].on && p.kit().extras[0].trim == -7,
             "Built-in maps preserve channel and extra drum settings");
     }
-    // Sessions use a separate catalogue per slot, including the final personal groove.
-    const auto beforeSessions = p.snapshot();
-    p.editSlot (0, [] (drm::Slot& s)
+    // The legacy catalogue reused Studio indices. Reject even a mixed project as one unit.
+    auto legacy = p.snapshot();
+    legacy.setProperty ("version", 6, nullptr);
+    legacy.setProperty ("bars", 32, nullptr);
+    nthSlot (legacy, 0).setProperty ("fillEvery", 16, nullptr);
+    nthSlot (legacy, 1).setProperty ("session", false, nullptr);
+    nthSlot (legacy, 1).setProperty ("pattern", 24, nullptr);
+    nthSlot (legacy, 1).appendChild (juce::ValueTree ("LANES"), nullptr);
+    p.bringBack (legacy);
+    check (p.dragBars == 8 && p.slot (0).fillEvery == 8 && p.slot (1).pattern == 24,
+        "Older Studio projects keep their grooves and use supported lengths");
+    const auto studio = p.snapshot();
+    const auto clean = nthSlot (studio, 1);
+    check (! clean.hasProperty ("session") && ! clean.hasProperty ("phase") && ! clean.hasProperty ("fillStyle")
+        && ! clean.getChildWithName ("LANES").isValid(), "Studio saves omit obsolete slot settings");
+    nthSlot (legacy, 0).setProperty ("pattern", 8, nullptr);
+    nthSlot (legacy, 1).setProperty ("session", true, nullptr);
+    juce::MemoryOutputStream unsupported;
+    legacy.writeToStream (unsupported);
+    p.setStateInformation (unsupported.getData(), (int) unsupported.getDataSize());
+    check (p.incompatibleState.load() && p.snapshot().isEquivalentTo (studio), "A mixed catalogue cannot replace any part of the current project");
+
+    // XML preset flags arrive as text, including a former default of zero.
+    const auto testName = "Studio recall " + juce::Uuid().toString();
+    auto oldSlot = nthSlot (legacy, 1);
+    oldSlot.setProperty ("session", "0", nullptr);
+    check (p.setups.save (testName, legacy) && p.loadSetup (testName, true) && p.slot (0).pattern == 8,
+           "A Studio preset from the previous format loads from XML");
+    oldSlot.setProperty ("session", "1", nullptr);
+    nthSlot (legacy, 0).setProperty ("pattern", 0, nullptr);
+    check (p.setups.save (testName, legacy) && ! p.loadSetup (testName, true) && p.loadError.isNotEmpty()
+        && p.slot (0).pattern == 8, "A mixed preset explains why it cannot load");
+    check (p.setups.remove (testName), "Temporary compatibility preset cleaned up");
+    oldSlot.setProperty ("pattern", 1, nullptr);
+    check (p.favorites.save (testName, oldSlot) && ! p.loadFavorite (testName) && p.current().pattern == 24,
+        "A favorite from another catalogue cannot select a Studio groove");
+    check (p.favorites.remove (testName), "Temporary compatibility favorite cleaned up");
+
+    p.editAllSlots ([] (auto& slots)
     {
-        s.session = true; s.genre = 12; s.drummer = 2; s.pattern = 29;
-        s.evolve = true; s.phase = 3; s.fillStyle = 18;
+        for (auto& s : slots) s.drummer = 2;
     });
-    p.editSlot (1, [] (drm::Slot& s)
+    check (p.slot (0).drummer == 2 && p.slot (drm::kNumSlots - 1).drummer == 2, "Batch assignment reaches the last slot");
+    for (const int interval : { 0, 1, 2, 4, 8 })
     {
-        s.session = true; s.genre = 0; s.drummer = 0; s.pattern = 1;
-        s.evolve = true; s.phase = -1; s.fillStyle = 0;
-    });
-    juce::MemoryBlock sessionsState;
-    p.getStateInformation (sessionsState);
-    p.bringBack (beforeSessions);
-    check (! p.slot (0).session && ! p.slot (1).session, "Studio slots restore independently of Sessions");
-    p.setStateInformation (sessionsState.getData(), (int) sessionsState.getSize());
-    const auto& held = p.slot (0);
-    check (held.session && held.genre == 12 && held.drummer == 2 && held.pattern == 29
-        && held.evolve && held.phase == 3 && held.fillStyle == 18,
-        "Sessions recalls the final personal groove, frozen pass and fill style");
-    const auto& rock = p.slot (1);
-    check (rock.session && rock.genre == 0 && rock.pattern == 1 && rock.evolve && rock.phase == -1
-        && rock.fillStyle == 0 && ! p.slot (2).session, "Automatic Rock evolution and adjacent Studio slot recall separately");
-    check (p.performance (1).lengthBeats == 64.0, "Sessions Evolve plays four four-bar passes");
-    for (int i : { 0, 1 })
-    {
-        const auto file = p.writeMidi (i, 16);
-        const auto clip = inspect (bytesOf (file));
-        check (file.getFileName().contains ("Sessions") && clip.valid && clip.tracks == 1 && clip.noteOns > 0
-            && clip.channels.size() == 1 && *clip.channels.begin() == p.kit().channel - 1 && clip.endTick == 16 * 4 * 960,
-            i == 0 ? "Held Sessions pass exports one complete MIDI track" : "Evolving Rock exports one complete MIDI track");
+        auto intervalState = p.snapshot();
+        nthSlot (intervalState, p.selectedSlot()).setProperty ("fillEvery", interval, nullptr);
+        p.bringBack (intervalState);
+        check (p.current().fillEvery == interval, "Supported fill intervals survive recall");
     }
-    const auto doubled = inspect (bytesOf (p.writeMidi (1, 32)));
-    check (doubled.tracks == 1 && doubled.endTick == 32 * 4 * 960 && doubled.noteOns > 0,
-        "A 32-bar Sessions export spans two cycles on one track");
-    p.bringBack (beforeSessions);
+    for (const int bars : { 1, 2, 4, 8, 16, 32 })
+    {
+        const auto file = p.writeMidi (1, bars);
+        const auto clip = inspect (bytesOf (file));
+        const int expected = std::min (bars, 8);
+        check (clip.valid && clip.tracks == 1 && clip.noteOns > 0 && clip.endTick == expected * 4 * 960
+            && file.getFileName().contains (juce::String (expected) + " bar"), "Studio clip lengths and labels agree through eight bars");
+    }
+    p.hostTimeNum = 3;
+    check (inspect (bytesOf (p.writeMidi (1, 2))).endTick == 6 * 960, "Immediate export uses the latest host meter");
+    p.hostTimeNum = 4;
+    p.editSong ([] (drm::Song& song)
+    {
+        song.ending = drm::Ending::None;
+        song.sections = { { 1, 32 }, { 3, 16 } };
+    });
+    const auto longSong = inspect (bytesOf (p.writeSong()));
+    check (longSong.valid && longSong.noteOns > 0 && longSong.endTick == 48 * 4 * 960,
+           "Song export keeps all 48 bars");
     return failures;
 }

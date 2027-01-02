@@ -19,10 +19,8 @@
 // layer automatically, and a note's percussionLayer flag marks where it came from.
 //
 // Primary first, always. The layer only ever appends notes; it never edits, moves or
-// removes a primary note. The one exception to "louder wins": if the layer's strike would
-// land on the same drum as a primary strike at the same moment, the layer yields and the
-// primary note stands untouched. The layer also never hits its own drum twice at once -
-// the louder of two strokes that close wins.
+// removes a primary note. The kit resolves collisions after mapping each player.
+// Within the layer the louder of two simultaneous strikes on one drum wins.
 //
 // What the layer watches. Like a real second player, it listens:
 //  - fills: performPart hands over the beat each bar's fill starts at, and the layer lays
@@ -31,8 +29,8 @@
 //    the next section lands in the gap;
 //  - mutes: the slot's piece mute for PiecePerc silences the whole layer; any other muted
 //    piece silences the layer strikes that live on it (a muted kick also hushes the dums);
-//  - the layer's own muted/solo: muted silences it entirely. solo bypasses only the mode's
-//    restraint (the two listening behaviours of modes 1 and 2 below); the layer still lays
+//  - the layer's own muted/solo: muted silences it entirely. solo isolates the original
+//    layer including its response to the primary. The layer still lays
 //    out during fills, stops with a Lead::Stop and respects mutes and collisions - solo
 //    means "stand out", not "override the kit".
 //

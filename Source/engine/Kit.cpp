@@ -43,9 +43,9 @@ int basicVoice (int b)
 }
 const char* basicName (int b) { return voiceName (basicVoice (b)); }
 
-const std::vector<Role>& roles()
+const RoleTable& roles()
 {
-    static const std::vector<Role> r = {
+    static constexpr RoleTable r {{
         { "Nothing yet", -1, false, "" },
         { "Side stick parts", SideStick, false, "side stick,sidestick,cross,x-stick,xstick,stick" },
         { "Rimshots", Rim, false, "rim" },
@@ -57,26 +57,62 @@ const std::vector<Role>& roles()
         { "Splashes", Splash, false, "splash" },
         { "Low tom parts", TomLow, false, "tom" },
         { "Clap parts", Clap, false, "clap,snap" },
-        { "Tambourine parts", Tamb, false, "" },
+        { "Tambourine parts", Tamb, false, "tamb" },
         { "Cowbell parts", Cowbell, false, "cowbell,cow,block,metal,clank" },
-        { "Shaker parts", Shaker, false, "" },
+        { "Shaker parts", Shaker, false, "shak,maraca,cabasa,egg" },
         { "Along with the kick", Kick, true, "kick,sub,808,boom,layer" },
         { "Along with the snare", Snare, true, "snare,noise" },
         { "Along with the crash", Crash1, true, "impact,gong" },
         { "Every beat", PulseBeat, false, "click,tick" },
-        { "8th notes", Pulse8, false, "tamb" },
+        { "8th notes", Pulse8, false, "" },
         { "Off-beats", PulseOff, false, "" },
-        { "16th notes", Pulse16, false, "shak,maraca,cabasa,egg" } };
+        { "16th notes", Pulse16, false, "" },
+        { "Perc low", TomFloor, false, "dum,doum,dong,low,bass,frame drum,bodhran,darbuka,doumbek,janggu,djembe" },
+        { "Perc open", TomHi, false, "open,high,conga,bongo,chae" },
+        { "Perc rim", SideStick, false, "rim,slap,tek,tak,hoop" },
+        { "Perc time", Shaker, false, "riq,jingle" }
+    }};
     return r;
 }
-// plain copies for route(), which runs on the audio thread
-const int roleVoice[]  = { -1, SideStick, Rim, HatHalf, HatPedal, RideBell, Crash2, China, Splash, TomLow, Clap, Tamb, Cowbell, Shaker, Kick, Snare, Crash1, PulseBeat, Pulse8, PulseOff, Pulse16 };
-const bool roleLayer[] = { false, false, false, false, false, false, false, false, false, false, false, false, false, false, true, true, true, false, false, false, false };
+// A percussion player uses the same four gestures on different instruments.
+// Unmapped gestures retain their original kit voice and its normal stand-in.
+int routedVoice (const KitView& kit, const Note& n)
+{
+    if (! n.percussionLayer && ! n.percussionPart) return n.voice;
+    int role;
+    switch (n.voice)
+    {
+        case Kick: case TomFloor: case TomLow: role = PercLow; break;
+        case TomHi: case TomMid: role = PercOpen; break;
+        case Snare: case Rim: case SideStick: role = PercRim; break;
+        case HatClosed: case HatHalf: case HatOpen: case HatPedal: role = PercTime; break;
+        default: return n.voice;
+    }
+    for (const auto& x : kit.extras)
+        if (x.role == role && x.note >= 0 && x.note <= 127) return NumVoices + (role - PercLow);
+    return n.voice;
+}
 
 int guessRole (const std::string& name)
 {
     std::string n; for (char c : name) n += (char) (c >= 'A' && c <= 'Z' ? c + 32 : c);
-    for (int i = 1; i < (int) roles().size(); ++i)
+    // A named articulation wins over the instrument family. Preserve kit
+    // meanings such as "rimshot" and "low tom" outside hand percussion.
+    auto has = [&] (const char* token) { return n.find (token) != std::string::npos; };
+    if (has ("perc") || has ("darbuka") || has ("doumbek") || has ("frame drum") || has ("bodhran")
+        || has ("janggu") || has ("djembe") || has ("conga") || has ("bongo") || has ("hand drum"))
+    {
+        if (has ("rim") || has ("slap") || has ("tek") || has ("tak") || has ("hoop")) return PercRim;
+        if (has ("time") || has ("jingle") || has ("riq")) return PercTime;
+        if (has ("open") || has ("high") || has ("chae")) return PercOpen;
+        if (has ("low") || has ("bass") || has ("dum") || has ("doum") || has ("dong")) return PercLow;
+        if (has ("conga") || has ("bongo")) return PercOpen;
+        if (! has ("perc")) return PercLow;
+    }
+    if (n == "dum" || n == "doum" || n == "dong") return PercLow;
+    if (n == "tek" || n == "tak" || n == "slap") return PercRim;
+    if (n == "riq") return PercTime;
+    for (int i = 1; i < PercLow; ++i)
     {
         const std::string h = roles()[(size_t) i].hint;
         for (size_t a = 0; a < h.size();)
@@ -96,7 +132,7 @@ KitView viewOf (const Kit& k)
     KitView v;
     for (int i = 0; i < kBasics; ++i) { v.notes[(size_t) i] = (int16_t) k.notes[(size_t) i]; v.trims[(size_t) i] = (int8_t) k.trims[(size_t) i]; }
     for (int i = 0; i < kExtras; ++i)
-        if (const auto& x = k.extras[(size_t) i]; x.on) { v.extras[(size_t) i] = { (int16_t) x.note, (int8_t) x.role }; v.trims[(size_t) (kBasics + i)] = (int8_t) x.trim; }
+        if (const auto& x = k.extras[(size_t) i]; x.on && x.role > 0 && x.role < RoleCount && x.note >= 0 && x.note < 128) { v.extras[(size_t) i] = { (int16_t) x.note, (int8_t) x.role }; v.trims[(size_t) (kBasics + i)] = (int8_t) x.trim; }
     v.channel = k.channel; v.velMin = k.velMin; v.velMax = k.velMax;
     return v;
 }

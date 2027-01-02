@@ -111,8 +111,12 @@ static const Groove g12[] =
 void flavor (Lanes& L, const Slot& s, const DrummerDef& D)
 {
     const int n = kSteps, total = n * L.bars;
-    const uint32_t seed = mix (mix (mix (0xD3A3Eu, (uint32_t) s.genre * 31u + (uint32_t) s.drummer), (uint32_t) s.pattern),
-                               (uint32_t) (s.take[0] * 31 + s.take[1] * 7 + s.take[2] * 3 + s.take[3]));
+    const auto writtenSnare = L.s;
+    const auto base = mix (mix (0xD3A3Eu, (uint32_t) s.genre * 31u + (uint32_t) s.drummer), (uint32_t) s.pattern);
+    const auto kick = mix (base, (uint32_t) s.take[Slot::PartKick]);
+    const auto snare = mix (base, (uint32_t) s.take[Slot::PartSnare]);
+    const auto hands = mix (base, (uint32_t) s.take[Slot::PartHands]);
+    const auto toms = mix (base, (uint32_t) s.take[Slot::PartToms]);
     const float c = std::clamp (s.complexity, 0.0f, 1.0f);
     for (int i = 1; i < total; ++i)
     {
@@ -121,14 +125,14 @@ void flavor (Lanes& L, const Slot& s, const DrummerDef& D)
         const float ghostSpot = (float) digit (D.ghostSpots, i % 16) / 9.0f;
         const float kickSpot = (float) digit (D.kickSpots, i % 16) / 9.0f;
         if (sn == 'g' && (D.machine || c < 0.45f)
-            && dice (seed, 2u, (uint32_t) i) < (D.machine ? 1.0f : (0.45f - c) * 2.4f)) sn = '.';
+            && dice (snare, 2u, (uint32_t) i) < (D.machine ? 1.0f : (0.45f - c) * 2.4f)) sn = '.';
         else if (sn == '.' && ! D.machine && D.ghosty > 0.15f && s.ghosts > 0.35f && ghostSpot > 0.0f
-                 && dice (seed, 1u, (uint32_t) i) < (s.ghosts - 0.35f) * 2.4f * ghostSpot * (0.35f + D.ghosty))
+                 && dice (snare, 1u, (uint32_t) i) < (s.ghosts - 0.35f) * 2.4f * ghostSpot * (0.35f + D.ghosty))
             sn = 'g';
-        if (k == 'o' && c < 0.45f && dice (seed, 4u, (uint32_t) i) < (0.45f - c) * 2.2f) k = '.';
-        else if (k == '.' && c > 0.55f && ! backbeat (L.s[(size_t) i]) && kickSpot > 0.15f
+        if (k == 'o' && c < 0.45f && dice (kick, 4u, (uint32_t) i) < (0.45f - c) * 2.2f) k = '.';
+        else if (k == '.' && c > 0.55f && ! backbeat (writtenSnare[(size_t) i]) && kickSpot > 0.15f
                  && L.k[(size_t) (i - 1)] == '.' && (i + 1 >= total || L.k[(size_t) (i + 1)] == '.')
-                 && dice (seed, 3u, (uint32_t) i) < (c - 0.55f) * 2.0f * kickSpot * (0.5f + D.busy))
+                 && dice (kick, 3u, (uint32_t) i) < (c - 0.55f) * 2.0f * kickSpot * (0.5f + D.busy))
             k = kickSpot > 0.55f ? 'x' : 'o';
     }
     if (! blank (L.c))
@@ -140,20 +144,21 @@ void flavor (Lanes& L, const Slot& s, const DrummerDef& D)
             auto& ch = L.c[(size_t) i];
             if (ch == '.' || ch == 'p') continue;
             if (ride > hats && has ("rR", ch) && pulseClass (s.meter, i % n) == 0
-                && dice (seed, 5u, (uint32_t) i, (uint32_t) (i / n)) < (0.18f + (s.character ? 0.22f : 0.0f)) * s.intensity)
+                && dice (hands, 5u, (uint32_t) i, (uint32_t) (i / n)) < (0.18f + (s.character ? 0.22f : 0.0f)) * s.intensity)
                 ch = 'b';
             else if (hats > 0 && has ("hH", ch) && i % n == n - 2 && (i / n) % 2 == 1
-                     && dice (seed, 6u, (uint32_t) (i / n)) < (s.hats - 0.5f) * 2.0f * D.openy)
+                     && dice (hands, 6u, (uint32_t) (i / n)) < (s.hats - 0.5f) * 2.0f * D.openy)
                 ch = 'O';
         }
     }
     if (L.bars >= 2)        // the second bar turns the phrase around
     {
         const int last = total - 1;
-        const float roll = dice (seed, 7u);
+        const float roll = dice (snare, 7u);
+        const float turn = dice (toms, 7u);
         if (L.s[(size_t) last] == '.')
             L.s[(size_t) last] = roll < 0.30f ? 'f' : (roll < 0.50f ? 'd' : (roll < 0.72f ? 'm' : '.'));
-        if (L.t[(size_t) last] == '.' && roll >= 0.72f) L.t[(size_t) last] = roll < 0.86f ? 'F' : '4';
+        if (L.t[(size_t) last] == '.' && turn >= 0.72f) L.t[(size_t) last] = turn < 0.86f ? 'F' : '4';
     }
 }
 
@@ -197,34 +202,34 @@ Lanes groove12 (const Slot& s)
 // 3/4 fills: sixteenth runs and tom descents onto the floor tom.
 static const Fill f3one[] =    // the last beat: four sixteenths
 {
-    { "", "x.xF", "", "", 4 },
+    { "", "x.x.", "", "...F", 4 },
     { "x...", "", "", ".1DF", 4 },
     { "", "g.xX", "", "..c.", 4 },
 };
 static const Fill f3two[] =    // the last two beats
 {
-    { "", "x.x.xXxF", "", "", 8 },
+    { "", "x.x.xXx.", "", ".......F", 8 },
     { "x.......", "", "", "....ABDF", 8 },
-    { "", "x.g.x.xF", "......c.", "", 8 },
+    { "", "x.g.x.x.", "......c.", ".......F", 8 },
 };
 static const Fill f3full[] =   // the whole bar
 {
-    { "", "x.x.x.x.xXxF", "", "", 12 },
+    { "", "x.x.x.x.xXx.", "", "...........F", 12 },
     { "..x...x...x.", "x.x.....xX..", "", "", 12 },
-    { "", "xffg.x.g.xX.", "..1.2.3.4F..", "", 12 },
+    { "", "xffg.x.g.xX.", "", "..1.2.3.4F..", 12 },
     { "", "x.x.x.x.x.xX", "", ".1.2.3.4F...", 12 },
 };
 
 // 6/8 fills: triplet-feeling runs that land on the last pulse.
 static const Fill f6one[] =    // the last dotted quarter: six steps
 {
-    { "", "x.x.xF", "", "", 6 },
-    { "x.....", "", "", "...AB", 6 },
-    { "", "g...xF", "", "", 6 },
+    { "", "x.x.x.", "", ".....F", 6 },
+    { "x.....", "", "", "...ABF", 6 },
+    { "", "g...x.", "", ".....F", 6 },
 };
 static const Fill f6full[] =   // the whole bar
 {
-    { "", "x.x.x.x.x.xF", "", "", 12 },
+    { "", "x.x.x.x.x.x.", "", "...........F", 12 },
     { "..x.....x...", "x.x.....xX..", "", "", 12 },
     { "", "x.g.x.g.x.xX", "", "..1.2.3.4F..", 12 },
     { "x.....x...x.", "x.x.x.x.x.xX", "", "", 12 },
@@ -248,7 +253,7 @@ static const Fill f12full[] =  // the whole bar
     { "", "x.x.x.x.x.xX", "", "", 12 },
     { "x...x...x...", "x.x.....xX..", "", "", 12 },
     { "", "x.g.x.g.x.xX", "", "1.2.3.4.F...", 12 },
-    { "C.........n.", "x.x.x.x.x.xX", "", "", 12 },
+    { "", "x.x.x.x.x.xX", "C.........n.", "", 12 },
 };
 
 // One native pulse is a whole number of the bar's own beats; the fill covers it counted

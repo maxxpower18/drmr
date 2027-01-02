@@ -6,6 +6,8 @@
 class PresetFolder
 {
 public:
+    // Test executables call once before constructing any plug-in instances.
+    static juce::File useTemporaryStorageForTests();
     PresetFolder (const juce::String& folder, const juce::String& extension);
     juce::StringArray names() const;                                    // sorted, natural order
     bool save (const juce::String& name, const juce::ValueTree&) const;

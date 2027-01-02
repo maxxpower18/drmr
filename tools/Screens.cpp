@@ -16,6 +16,7 @@ struct FakeHost : juce::AudioPlayHead
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI gui;
+    PresetFolder::useTemporaryStorageForTests();
     // Relative command line paths resolve against the current working directory, so
     // "Screens shots" and "Screens /tmp/shots" both land where the caller expects.
     const juce::File out (argc > 1 ? juce::File::getCurrentWorkingDirectory().getChildFile (juce::String (argv[1]))
@@ -44,22 +45,9 @@ int main (int argc, char** argv)
     p.edit ([&] (drm::Slot& s) { s.complexity = originalComplexity; s.intensity = originalIntensity; });
     ++p.stateVersion;
 
-    const auto studioSlot = p.current();
-    p.edit ([] (drm::Slot& s)
-    {
-        s.session = true; s.genre = 0; s.drummer = 0; s.pattern = 1;
-        s.evolve = true; s.phase = -1;
-    });
-    ++p.stateVersion; run (0.5);
-    shot ("sessionsRock", 1194, 834);
-    p.edit ([] (drm::Slot& s)
-    {
-        s.genre = 12; s.drummer = 2; s.pattern = 29; s.phase = 3; s.fillStyle = 18;
-    });
-    ++p.stateVersion; run (0.5);
-    shot ("sessions", 1194, 834); shot ("sessionsPortrait", 834, 1194); shot ("sessionsStrip", 1194, 420);
-    p.edit ([&] (drm::Slot& s) { s = studioSlot; });
-    ++p.stateVersion; run (0.1);
+    tap ("Drummer to all");
+    shot ("allSlots", 1194, 834);
+    tap ("Cancel");
 
     // ---- the duo, first of all: Relay's house groove (genre 10, pattern 1) with Layla layered
     // underneath in "leave space" mode. The head-band control reads "Perc on" while the layer is
@@ -83,41 +71,27 @@ int main (int argc, char** argv)
     p.edit ([] (drm::Slot& s) { s.layer.enabled = false; });
     ++p.stateVersion; run (0.1);
 
-    // ---- the lanes: per-lane shaping in the default view
-    tap ("Lanes"); run (0.1);
-    shot ("lanes", 1194, 834);
-    // pin the first lane while the lanes view is open, verify the flag, then unpin again
-    tap ("Pin"); run (0.1);
-    if (! p.current().lanes[0].pinned) { std::fprintf (stderr, "lane 0 should be pinned\n"); return 1; }
-    tap ("Pinned"); run (0.1);
-    if (p.current().lanes[0].pinned) { std::fprintf (stderr, "lane 0 should not be pinned\n"); return 1; }
-    shot ("lanesPortrait", 834, 1194);
-    // portrait lane steps: the Choice with Shape/Steps opens the per-lane step editor
-    if (auto* choice = [&] () -> ui::Choice*
-        {
-            std::function<ui::Choice* (juce::Component&)> go = [&] (juce::Component& c) -> ui::Choice*
-            {
-                if (auto* k = dynamic_cast<ui::Choice*> (&c); k && k->isVisible() && k->items.indexOf ("Shape") >= 0 && k->items.indexOf ("Steps") >= 0)
-                    return k;
-                for (auto* k : c.getChildren())
-                    if (auto* r = go (*k))
-                        return r;
-                return nullptr;
-            };
-            return go (page);
-        }())
-        { choice->onPick (1); run (0.1); shot ("laneStepsPortrait", 834, 1194); choice->onPick (0); run (0.1); }
-    shot ("lanesStrip", 1194, 420);
-    tap ("Done"); run (0.1);
-
     p.edit ([] (drm::Slot& s) { s.genre = 7; s.drummer = 1; s.pattern = 15; s.ownKick = true; s.kickSteps = { 3,0,0,1,0,0,3,0,2,0,0,0,0,0,2,0 }; s.take.fill (0); s.locks = 1; s.complexity = .7f; });
     p.player.requestSlot = 6; p.setPower (true); tap ("Shuffle"); run (1.0);
     shot ("portrait", 834, 1194); shot ("strip", 1194, 420); shot ("small", 900, 600);
     // One-shot kit built in memory only: no kit maps or presets are written to disk.
     p.editKit ([] (drm::Kit& k) { k.extras[0] = { "Clap", true, 39, drm::guessRole ("Clap") }; k.extras[1] = { "Trash Can", true, 60, 0 }; k.extras[2] = { "Shaker", false, 70, drm::guessRole ("Shaker") }; });
-    tap ("Kit map"); run (0.1); shot ("map", 1194, 834); shot ("map_strip", 1194, 420); shot ("map_portrait", 834, 1194);
-    if (auto* km = [&] () -> juce::Component* { for (auto* c : page.getChildren()) if (c->getTitle() == "Kit map" && c->getNumChildComponents() > 5) return c; return nullptr; }())
-        { auto src = juce::Desktop::getInstance().getMainMouseSource(); juce::ignoreUnused (src, km); }
+    tap ("Kit map"); run (0.1); shot ("map_strip", 1194, 420); shot ("map_portrait", 834, 1194);
+    auto* map = [&] () -> juce::Component*
+    {
+        for (auto* c : page.getChildren())
+            if (c->getTitle() == "Kit map" && c->getNumChildComponents() > 5) return c;
+        return nullptr;
+    }();
+    if (! map) { std::fprintf (stderr, "Kit map is missing\n"); return 1; }
+    ed->setSize (1194, 834);
+    const juce::Point<float> extra ((float) map->getWidth() * .24f, (float) map->getHeight() * .16f);
+    const auto now = juce::Time::getCurrentTime();
+    map->mouseDown ({ juce::Desktop::getInstance().getMainMouseSource(), extra, juce::ModifierKeys::leftButtonModifier,
+                      1, 0, 0, 0, 0, map, map, now, extra, now, 1, false });
+    tap ("Choose part");
+    shot ("roles", 1194, 834); shot ("roles_strip", 1194, 420); shot ("roles_portrait", 834, 1194);
+    tap ("Choose part");
     p.editKit ([] (drm::Kit& k) { k.trims[1] = 4; k.trims[2] = -3; k.extras[0].trim = -2; }); shot ("map", 1194, 834);
     const auto mappedKit = p.kit();
     p.editKit ([] (drm::Kit& k) { k.velMin = 19; k.velMax = 101; k.trims[0] = 5; });
@@ -129,9 +103,7 @@ int main (int argc, char** argv)
         return 1;
     }
     p.editKit ([&] (drm::Kit& k) { k = mappedKit; });
-    // Reset balance posts a notification for 75 editor ticks at 30 Hz.
-    // Pump real UI time here, independently of the simulated host transport.
-    juce::MessageManager::getInstance()->runDispatchLoopUntil (3200);
+    // Page changes dismiss the reset notice immediately.
     tap ("Song");
     p.player.songOn = true;
     host.ppq = 4 * 25;

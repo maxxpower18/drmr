@@ -1,12 +1,13 @@
 #include "TransitionFill.h"
 #include "Rng.h"
+#include <iterator>
 #include <string_view>
 
 namespace drm
 {
 namespace
 {
-// Two-beat phrases in Sessions menu order. The tuplets replace the last
+// Two-beat phrases in Song menu order. The tuplets replace the last
 // beat with three or six evenly spaced strokes. Lowercase s is a ghost.
 constexpr std::string_view phrases[] {
     "", ".......S", "......SS", "S.S.SHML", "S.HHMMML", "S.LLMHHH",
@@ -30,6 +31,17 @@ Voice instrument (char symbol)
 }
 }
 
+const char* fillStyleName (int style)
+{
+    static constexpr const char* names[] = {
+        "Auto", "Single pickup", "Double pickup", "Snare to toms", "Descending", "Ascending",
+        "Alternating", "Flams", "Drags", "Doubles", "Triplets", "Sextuplets", "Kick combo",
+        "Snare build", "Cymbal accent", "Stop time", "Double kick", "Open hat", "Break"
+    };
+    static_assert (std::size (names) == kFillStyles + 1 && std::size (phrases) == std::size (names));
+    return names[std::clamp (style, 0, kFillStyles)];
+}
+
 Performance transitionFill (const Section& section, double bpm)
 {
     Performance out;
@@ -40,7 +52,7 @@ Performance transitionFill (const Section& section, double bpm)
     const int detail = std::clamp (section.fillComplexity, 0, 100);
     const int power = std::clamp (section.fillIntensity, 0, 100);
     int style = section.fillStyle;
-    if (style < 1 || style > 18)
+    if (style < 1 || style > kFillStyles)
     {
         constexpr int choices[] = { 1, 2, 3, 5, 7, 10, 4, 12, 9, 11, 13, 16 };
         style = choices[std::min (9, detail / 10) + seed % 3];

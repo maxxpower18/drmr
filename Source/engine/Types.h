@@ -36,7 +36,10 @@ int basicVoice (int basic);                 // which written part each basic dru
 const char* basicName (int basic);
 
 struct Role { const char* name; int voice; bool layer; const char* hint; };     // hint: words in a drum's name that suggest this role
-const std::vector<Role>& roles();           // [0] is "nothing yet"
+// Stable role IDs in project files. The last four redirect percussion performances only.
+enum { PercLow = 21, PercOpen, PercRim, PercTime, RoleCount };
+using RoleTable = std::array<Role, RoleCount>;
+const RoleTable& roles();           // [0] is "nothing yet"
 int guessRole (const std::string& drumName);
 
 struct Extra { std::string name; bool on = false; int note = -1; int role = 0; int trim = 0; };
@@ -138,35 +141,8 @@ struct Note
     uint8_t vel;        // 1..127
     uint8_t alt = kSilent;      // where it goes if the kit has no such drum
     bool percussionLayer = false;   // true on the second percussionist's notes; primary notes keep their exact order and values
-    bool protectedHit = false;      // manual or pinned: later passes must leave this hit exactly as it is
-};
-
-// Seven edit lanes: the six written pieces (0 kick .. 5 perc) plus the second percussionist (6).
-constexpr int kLaneCount = 7;
-inline int laneOf (const Note& n) { return n.percussionLayer ? 6 : pieceOf (n.voice); }
-
-// One grid cell of one lane. velocity: -1 inherits, 0 turns the cell into a rest, 1..127 replaces.
-struct StepEdit
-{
-    int velocity = -1;
-    int probability = 100;      // 0..100
-    int offsetMs = 0;           // -40..40 micro shift for this cell
-    int repeats = 1;            // 1..4: a roll spread across the cell
-    int voice = -1;             // -1 default; a voice that makes no sense here falls back to the lane's basic drum
-    bool flam = false;
-};
-
-// What the user turns, per lane. The four float trims are neutral at .5 (swing at 0).
-struct LaneEdit
-{
-    float density = 0.5f, accent = 0.5f, swing = 0.0f, humanize = 0.5f;
-    int offsetMs = 0;           // -30..30, the whole lane leans early or late
-    int pattern = 0;            // 0 generated, 1 sparse, 2 driving, 3 syncopated
-    int bars = 1;               // 1 or 2: the alternative's phrase length
-    bool pinned = false;        // the lane plays its captured cycle and nothing else
-    double pinLength = 0;       // length of the captured cycle, in beats
-    std::vector<Note> frozen;   // the captured notes, one cycle's worth
-    std::array<StepEdit, 32> steps {};
+    bool protectedHit = false;      // manual sequence: later passes must leave this hit exactly as it is
+    bool percussionPart = false;    // main percussion drummer, independent of the optional layer
 };
 
 // ---------------------------------------------------------------- what the user sets, per slot
@@ -191,9 +167,6 @@ struct PercussionLayer
 struct Slot
 {
     std::string name;
-    bool session = false;
-    int phase = -1;       // Sessions: automatic or hold pass A, B, C, D
-    int fillStyle = 0;    // Sessions: automatic or one of 18 orchestrations
     int genre = 0, drummer = 0;
     int pattern = 0;                // 0-14 genre patterns, 15-24 the drummer's own
     // Which shuffle each part is on (0 = as written). They move together unless you lock some.
@@ -208,7 +181,7 @@ struct Slot
     float pocket = 0.5f;           // independent snare placement, early to late
     bool swing8 = false;            // swing 8ths instead of 16ths
 
-    int fillEvery = 4;              // bars; 0 = off
+    int fillEvery = 4;              // bars; 0 (off), 1, 2, 4 or 8
     int fillStart = 0;              // 0 = drummer decides, 1..4 = that beat
     float fillComplexity = 0.5f, fillIntensity = 0.6f;
     bool crash = true;
@@ -224,7 +197,6 @@ struct Slot
 
     PercussionLayer layer;
 
-    std::array<LaneEdit, kLaneCount> lanes {};      // per-lane edits, applied to the rendered performance
     int meter = 4;                  // numerator this slot renders with: 4, 3, 6 or 12 (set on render only)
 };
 
@@ -258,12 +230,27 @@ struct Section { int slot = 0, bars = 8; Lead lead = Lead::Auto;
     double beatLength() const { return units() / 6.0; }
 };
 
-extern const int roleVoice[];       // roles() without the names, for the audio thread
-extern const bool roleLayer[];
+// Keep written voices intact until routing. This lets a kit change take effect
+// without rebuilding performances, and gives collision detection the same drum as export.
+constexpr int routedVoiceCount = NumVoices + (RoleCount - PercLow);
+int routedVoice (const KitView&, const Note&);
 
 // Sends one written note to the drums that should play it: out (midi note, velocity, output index)
 template <typename F> int route (const KitView& k, int voice, int alt, int vel, F&& out)
 {
+    if (voice < 0 || voice >= routedVoiceCount) return -1;
+    if (voice >= NumVoices)
+    {
+        const int role = PercLow + (voice - NumVoices);
+        bool found = false;
+        for (int e = 0; e < kExtras; ++e)
+            if (const auto& x = k.extras[(size_t) e]; x.role == role && x.note >= 0 && x.note < 128)
+            {
+                out ((int) x.note, vel, kBasics + e);
+                found = true;
+            }
+        return found ? roles()[(size_t) role].voice : -1;
+    }
     static constexpr int8_t basicOf[NumVoices] = { 0, 1, -1, -1, 2, -1, 3, -1, 4, -1, 5, -1, -1, -1, 6, 7, -1, 8, -1, -1, -1, -1, -1, -1, -1, -1 };
     for (int pass = 0; pass < 2; ++pass)
     {
@@ -271,12 +258,12 @@ template <typename F> int route (const KitView& k, int voice, int alt, int vel, 
         if (const int b = basicOf[voice]; b >= 0) { out ((int) k.notes[(size_t) b], vel, b); found = true; }
         else
             for (int e = 0; e < kExtras; ++e)
-                if (const auto& x = k.extras[(size_t) e]; x.role > 0 && x.note >= 0 && ! roleLayer[x.role] && roleVoice[x.role] == voice)
+                if (const auto& x = k.extras[(size_t) e]; x.role > 0 && x.role < PercLow && x.note >= 0 && x.note < 128 && ! roles()[(size_t) x.role].layer && roles()[(size_t) x.role].voice == voice)
                     { out ((int) x.note, vel, kBasics + e); found = true; }
         if (found)
         {
             for (int e = 0; e < kExtras; ++e)
-                if (const auto& x = k.extras[(size_t) e]; x.role > 0 && x.note >= 0 && roleLayer[x.role] && roleVoice[x.role] == voice)
+                if (const auto& x = k.extras[(size_t) e]; x.role > 0 && x.role < PercLow && x.note >= 0 && x.note < 128 && roles()[(size_t) x.role].layer && roles()[(size_t) x.role].voice == voice)
                     out ((int) x.note, vel, kBasics + e);
             return voice;
         }

@@ -3,6 +3,7 @@ using namespace drm;
 
 void PreviewKit::prepare (double sr)
 {
+    chokeGain = (float) std::exp (-1.0 / (0.0026 * sr));
     juce::Random rnd (42);
     auto make = [&] (double seconds, auto&& f)
     {
@@ -81,10 +82,10 @@ void PreviewKit::hit (int v, int vel, int sample)
 {
     if (v < 0 || v >= NumVoices) return;
     if (v >= HatClosed && v <= HatPedal)
-        for (auto& r : rings) if (r.voice >= HatClosed && r.voice <= HatPedal) r.choked = true;
+        for (auto& r : rings) if (r.voice >= HatClosed && r.voice <= HatPedal && r.chokeAt < 0) r.chokeAt = sample;
     auto& r = rings[(size_t) nextRing];
     nextRing = (nextRing + 1) % (int) rings.size();
-    r = { v, 0, sample, std::pow ((float) vel / 127.0f, 1.7f) * 0.55f, 1.0f, false };
+    r = { v, 0, sample, std::pow ((float) vel / 127.0f, 1.7f) * 0.55f, 1.0f, -1 };
 }
 
 void PreviewKit::allNotesOff()
@@ -114,9 +115,22 @@ void PreviewKit::render (juce::AudioBuffer<float>& b, int start, int n)
             if (r.delay > 0) { --r.delay; continue; }
             if (r.pos >= (int) s.size() || r.fade < 0.001f) { r.voice = -1; break; }
             const float x = s[(size_t) r.pos++] * r.fade;
-            if (r.choked) r.fade *= 0.992f;
+            if (r.chokeAt >= 0 && i >= r.chokeAt) r.fade *= chokeGain;
             outL[i] += x * l;
             if (outR != nullptr) outR[i] += x * rr;
+        }
+        if (r.chokeAt >= 0) r.chokeAt = std::max (0, r.chokeAt - n);
+    }
+
+    // Keep ordinary hits untouched. Round off stacked transients in the
+    // standalone monitor only, with a continuous slope at the knee.
+    for (int c = 0; c < std::min (2, ch); ++c)
+    {
+        auto* samples = b.getWritePointer (c, start);
+        for (int i = 0; i < n; ++i)
+        {
+            const float over = std::abs (samples[i]) - 0.8f;
+            if (over > 0) samples[i] = std::copysign (0.8f + over / (1.0f + 5.0f * over), samples[i]);
         }
     }
 }

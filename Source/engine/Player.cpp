@@ -66,7 +66,7 @@ void Player::setSlot (int index, std::unique_ptr<SlotAudio> s)
 void Player::setKit (const KitView& k)
 {
     for (int i = 0; i < kBasics; ++i) kitNotes[(size_t) i].store (k.notes[(size_t) i]);
-    for (int i = 0; i < kExtras; ++i) { const auto& x = k.extras[(size_t) i]; kitExtras[(size_t) i].store (x.role > 0 && x.note >= 0 ? x.note * 256 + x.role : 0); }
+    for (int i = 0; i < kExtras; ++i) { const auto& x = k.extras[(size_t) i]; kitExtras[(size_t) i].store (x.role > 0 && x.role < RoleCount && x.note >= 0 && x.note < 128 ? x.note * 256 + x.role : 0); }
     for (int i = 0; i < kOutputs; ++i) kitTrims[(size_t) i].store (k.trims[(size_t) i]);
     kitChannel = k.channel; kitMin = k.velMin; kitMax = k.velMax;
 }
@@ -186,9 +186,10 @@ bool Player::protectedSteals (const Note& p, double performed, double when, cons
     const double msToBeats = bpm / 60000.0;
     const double jitter = 2000.0 / sampleRate;                 // a couple of samples of scheduler rounding
     const double apart = std::abs (performed - when) / msToBeats;
-    if (p.voice == voice) return apart < 20.0 + jitter;
+    const int otherVoice = routedVoice (kit, p);
+    if (otherVoice == voice) return apart < 20.0 + jitter;
     std::bitset<128> theirs;
-    pitchMask (theirs, p.voice, p.alt);
+    pitchMask (theirs, otherVoice, p.alt);
     return (mine & theirs).any() && apart < 4.0 + jitter;
 }
 
@@ -245,7 +246,8 @@ bool Player::layerYield (const Performance& perf, const Note& n, double base, do
     const double jitter = 2000.0 / sampleRate;                 // a couple of samples of scheduler rounding
     const bool graced = n.ms < -15.0f && n.vel < 70;           // a grace stroke never blocks the main one
     std::bitset<128> mine;                                     // every drum this stroke lands on once routed
-    pitchMask (mine, n.voice, n.alt);
+    const int voice = routedVoice (kit, n);
+    pitchMask (mine, voice, n.alt);
 
     // Would playing this layer note push the primary x, sounding at `grid`, off its drum?
     auto steals = [&] (const Note& x, double grid) -> bool
@@ -255,9 +257,10 @@ bool Player::layerYield (const Performance& perf, const Note& n, double base, do
         if (other < from - eps) return false;                  // behind us: it already sounded, nothing to steal
         if (x.ms < -15.0f && x.vel < 70) return false;         // a grace attack is never suppressed
         const double apart = std::abs (other - when) / msToBeats;
-        if (x.voice == n.voice) return ! graced && apart < 20.0 + jitter;
+        const int otherVoice = routedVoice (kit, x);
+        if (otherVoice == voice) return ! graced && apart < 20.0 + jitter;
         std::bitset<128> theirs;                               // any overlapping routed pitch counts
-        pitchMask (theirs, x.voice, x.alt);
+        pitchMask (theirs, otherVoice, x.alt);
         return (mine & theirs).any() && apart < 4.0 + jitter;
     };
     auto scan = [&] (double lo, double hi, double lap) -> bool
@@ -300,24 +303,26 @@ void Player::emit (const Performance& perf, double org, bool loops, double from,
             if (when < from - eps || when >= to - eps) continue;
             const int sample = std::max (0, std::min (block.samples - 1, (int) ((when - block.start) / block.beatsPerSample)));
             const bool grace = it->ms < -15.0f && it->vel < 70;
-            const bool prot = it->protectedHit;                 // a protected hit (manually programmed, or pin frozen) keeps its drum
+            const bool prot = it->protectedHit;
+            const int voice = routedVoice (kit, *it);
+            if (voice >= routedVoiceCount) continue;
             // Nobody strikes one drum twice within 20 ms: an outgoing slot, or a crash after a fill,
             // may already have played this downbeat. A protected hit is never the one to stand down.
-            if (! grace && ! prot && clock + sample - lastPlayed[it->voice] < (int64_t) (0.02 * sampleRate)) continue;
+            if (! grace && ! prot && clock + sample - lastPlayed[(size_t) voice] < (int64_t) (0.02 * sampleRate)) continue;
             // a layer stroke steps aside when it would push the primary off a shared drum
             if (! prot && it->percussionLayer && layerYield (perf, *it, base, when, from, notBefore, notAfter, loops)) continue;
             // a generated stroke steps aside when a protected hit is close enough to keep the drum,
             // in this performance or (while a fill plays) in the main one just past the fill's end
-            if (! prot && mayProtect && protectedConflict (perf, base, loops, when, it->voice, it->alt, from)) continue;
-            if (! prot && guard.perf != nullptr && guard.protect && protectedConflict (*guard.perf, guard.base, guard.loops, when, it->voice, it->alt, guard.earliest)) continue;
-            play (it->voice, it->alt, it->vel, sample, out, grace, prot);
+            if (! prot && mayProtect && protectedConflict (perf, base, loops, when, voice, it->alt, from)) continue;
+            if (! prot && guard.perf != nullptr && guard.protect && protectedConflict (*guard.perf, guard.base, guard.loops, when, voice, it->alt, guard.earliest)) continue;
+            play (voice, it->alt, it->vel, sample, out, grace, prot);
         }
         if (! loops) break;
     }
 }
 
 // The automatic crash and kick that land after a fill. They stand down when the destination
-// slot's percussion layer is soloed, when a pinned lane owns their drum, and when a protected
+// slot's percussion layer is soloed, and when a protected
 // hit keeps the drum at that moment (`g1`/`g2` carry the performances that sound there).
 void Player::crashInto (const SlotAudio* target, double from, double to, const Block& block, std::vector<MidiOut>& out, const Guard& g1, const Guard& g2)
 {
@@ -328,7 +333,6 @@ void Player::crashInto (const SlotAudio* target, double from, double to, const B
     {
         if (target == nullptr) break;
         const int lane = pieceOf (hit.first);
-        if (target->pinnedMask & (1 << lane)) continue;         // a pin owns this drum: the automatic stroke stands down
         if (hit.first == Crash1 && ! target->crash) continue;
         if (target->mutes & (1 << lane)) continue;
         if (clock + sample - lastPlayed[(size_t) hit.first] <= (int64_t) (0.03 * sampleRate)) continue;

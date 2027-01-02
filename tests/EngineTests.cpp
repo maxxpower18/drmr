@@ -349,7 +349,7 @@ static void kits()
         CHECK (heard > 8, "%s d%d p%d (%s) nearly silent on the basic kit: %d", genre (g).name, d, p, patternDef (slotFor (g, d, p)).name, heard);
     }
     // extras: off = silent; a shaker on 16ths plays in every groove; layers double the snare; claps go to a clap once there is one
-    Kit k; k.extras[0] = { "Shaker", true, 70, guessRole ("Shaker") }; k.extras[1] = { "Noise snare", true, 71, guessRole ("Noise snare") }; k.extras[2] = { "Claps", false, 39, guessRole ("Claps") };
+    Kit k; k.extras[0] = { "Shaker", true, 70, 20 }; k.extras[1] = { "Noise snare", true, 71, guessRole ("Noise snare") }; k.extras[2] = { "Claps", false, 39, guessRole ("Claps") };
     auto count = [&] (int g, int p, int note) { int c = 0; Slot s = slotFor (g, 0, p); s.fillEvery = 0; for (const auto& n : perform (s).notes) route (viewOf (k), n.voice, n.alt, n.vel, [&] (int x, int, int) { c += x == note; }); return c; };
     CHECK (count (0, 0, 70) == 256, "shaker 16ths: %d", count (0, 0, 70));
     CHECK (count (0, 0, 71) == count (0, 0, 38), "snare layer");
@@ -357,8 +357,9 @@ static void kits()
     CHECK (count (3, 1, 39) > 16, "claps"); CHECK (count (3, 1, 38) == before, "snare lost to the clap");
     CHECK (std::string (roles()[(size_t) guessRole ("Cowbell")].name) == "Cowbell parts" && std::string (roles()[(size_t) guessRole ("Ride Bell")].name) == "Ride bell parts" && guessRole ("Bob") == 0
            && std::string (roles()[(size_t) guessRole ("Side Stick")].name) == "Side stick parts", "name guessing");
-    CHECK (roles().size() == 21, "roles table");
-    for (int i = 0; i < (int) roles().size(); ++i) CHECK (roles()[(size_t) i].voice == roleVoice[i] && roles()[(size_t) i].layer == roleLayer[i], "role %d tables differ", i);
+    CHECK (guessRole ("Shaker") == 13, "Shaker follows the written part");
+    CHECK (roles().size() == 25, "roles table");
+    for (int i = 0; i < (int) roles().size(); ++i) CHECK (i == 0 || (roles()[(size_t) i].voice >= 0 && roles()[(size_t) i].voice < NumVoices), "role %d voice out of range", i);
     // the percussion layer stays audible on the bare kit too: a perc voice with no drum folds to one you own
     int layerHeard = 0;
     for (int g = 0; g < kNumGenres; ++g)
